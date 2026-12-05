@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.14
+
+- With a chart charger configured, each collector cycle reads the last three completed five-minute intervals from Home Assistant Recorder. The optimiser stores timestamped station power samples and uses them to fill missing EV chart intervals. Short updates between polls are retained, including zero-power readings.
+
 ## 0.8.13
 
 - Scheduled household shadow forecasts use a narrower publication lookup and retry it once after a database cancellation. The original issue-time and pre-target pairing rules still apply.

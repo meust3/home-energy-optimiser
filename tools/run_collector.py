@@ -167,6 +167,20 @@ def main(
                     context_database_url
                 ),
             )
+        if config.ev_chart_charger_prefix:
+            from energy_optimizer.ev_chart import capture_station_history
+
+            with HomeAssistantClient(
+                config.ha_url,
+                config.ha_token,
+                timeout_seconds=min(5, config.request_timeout_seconds),
+            ) as history_client:
+                capture_station_history(
+                    config.ev_chart_charger_prefix,
+                    observation.slot_utc,
+                    history_client.charger_power_history,
+                    lambda: open_bounded_context_repository(context_database_url),
+                )
         LOGGER.info(
             "Saved slot %s (telemetry %s, price %s, solar %s, weather %s, "
             "flow %s, overall %s, duplicate result %s). No command was issued.",
