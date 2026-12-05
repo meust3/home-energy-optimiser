@@ -104,12 +104,32 @@ class HomeAssistantClient:
             or not timedelta(0) < end - start <= timedelta(seconds=7201)
         ):
             raise ValueError("Invalid recorder page")
+        return self._read_recorder(ids, start, end)
+
+    def charger_power_history(
+        self, entity: str, start: datetime, end: datetime
+    ) -> list:
+        """Read only state changes for the configured charger power sensor."""
+        import re
+
+        if not re.fullmatch(r"sensor\.[a-z0-9_]+_charging_power", entity):
+            raise ValueError("Expected a station power sensor")
+        if (
+            start.utcoffset() is None
+            or end.utcoffset() is None
+            or not timedelta(0) < end - start <= timedelta(minutes=16)
+        ):
+            raise ValueError("Invalid charger history window")
+        return self._read_recorder((entity,), start, end, skip_initial=True)
+
+    def _read_recorder(self, ids, start, end, *, skip_initial=False) -> list:
         response = self._session.get(
             self._request_url("/api/history/period/" + start.isoformat()),
             params={
                 "end_time": end.isoformat(),
                 "filter_entity_id": ",".join(ids),
                 "significant_changes_only": "0",
+                **({"skip_initial_state": "1"} if skip_initial else {}),
             },
             timeout=self._timeout,
             allow_redirects=False,

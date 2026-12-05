@@ -3,6 +3,7 @@
 import logging
 import math
 from collections.abc import Callable, Iterable
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -27,6 +28,7 @@ from energy_optimizer.timestamps import aware_datetime
 HISTORY = "ev_chart_history_v1"
 LIVE = "ev_chart_sample_v1"
 COUNTER = "ev_chart_counter_v1"
+RECORDER = "ev_chart_recorder_v1"
 CHANNELS = {
     "charging_power": ("W", "kW"),
     "session_energy": ("kWh",),
@@ -297,6 +299,54 @@ def capture_charger(
                 )
 
 
+def capture_station_history(
+    prefix: str, end: datetime, read_history: Callable, repository_factory: Callable
+) -> None:
+    """Read three closed slots after core collection to allow for Recorder lag."""
+    entity = prefix + "_charging_power"
+    try:
+        start = _slot(end) - 3 * WINDOW
+        # Keep real boundary events while discarding any synthetic initial state.
+        groups = read_history(entity, start - timedelta(seconds=1), end)
+        station_key = digest(prefix)
+        readings = {}
+        for group in groups:
+            for row in group:
+                if row.get("entity_id") != entity:
+                    continue
+                try:
+                    at = aware_datetime(row["last_updated"]).astimezone(UTC)
+                    value = _nonnegative(row["state"])
+                    unit = row["attributes"]["unit_of_measurement"]
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+                if start <= at < end and unit in ("W", "kW"):
+                    watts = value * (1000 if unit == "kW" else 1)
+                    if math.isfinite(watts):
+                        readings[at] = watts
+        if readings:
+            with closing(repository_factory()) as repository:
+                store = CaptureRepository(repository)
+                for at, watts in readings.items():
+                    # Index by report time. The witness records ingestion time.
+                    origin = digest([station_key, at.isoformat()])
+                    store.save(
+                        origin=origin,
+                        kind=RECORDER,
+                        at=at,
+                        body={
+                            "station_key": station_key,
+                            "watts": watts,
+                            "reported_at": at.isoformat(),
+                        },
+                    )
+    except Exception as exc:
+        LOGGER.warning(
+            "EV Recorder capture failed (%s); next cycle retries recent history",
+            type(exc).__name__,
+        )
+
+
 def attach_chart_evidence(session: Session, run: Any, points: list[dict]) -> list[dict]:
     if run["forecast_type"] not in {"household_load", "baseline_household_load"}:
         return []
@@ -358,6 +408,30 @@ def attach_chart_evidence(session: Session, run: Any, points: list[dict]) -> lis
                 )
             if point.get("ev_adjustment_w") is None and body.get("watts") is not None:
                 point.update(ev_adjustment_w=body["watts"], ev_source=body["source"])
+        if any(slots[t].get("ev_adjustment_w") is None for t in batch):
+            records = session.execute(
+                select(ArbitrageCapture.captured_at_utc, ArbitrageCapture.body)
+                .join(
+                    ArbitrageCommitWitness,
+                    ArbitrageCommitWitness.capture_id == ArbitrageCapture.id,
+                )
+                .where(
+                    ArbitrageCapture.kind == RECORDER,
+                    ArbitrageCapture.captured_at_utc >= batch[0],
+                    ArbitrageCapture.captured_at_utc < batch[-1] + WINDOW,
+                )
+                .order_by(ArbitrageCapture.captured_at_utc, ArbitrageCapture.id)
+            )
+            for at, storage in records:
+                slot = at.replace(
+                    minute=at.minute - at.minute % 5, second=0, microsecond=0
+                )
+                point = slots.get(slot)
+                if point is not None and point.get("ev_adjustment_w") is None:
+                    point.update(
+                        ev_adjustment_w=decode_capture_body(storage)["watts"],
+                        ev_source="Station reported power sample (Recorder)",
+                    )
     decision = ShadowDecisionRun
     actions = (
         select(

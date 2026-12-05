@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
@@ -146,3 +147,75 @@ def test_persisted_history_and_live_overlay_are_read_only_and_idempotent(tmp_pat
     assert points[2]["ev_source"] == "Station reported power sample"
     assert all(p["actual_value"] is None for p in points)
     repository.close()
+
+
+def test_capture_transient_station_updates_between_polls(tmp_path):
+    from energy_optimizer.ev_chart import capture_station_history
+
+    url = f"sqlite:///{(tmp_path / 'recorder.db').as_posix()}"
+    with closing(open_repository(url)) as repository:
+        repository.create_schema_for_tests()
+    entity = PREFIX + "_charging_power"
+
+    def row(seconds, state, unit="W"):
+        return dict(
+            entity_id=entity,
+            state=state,
+            last_updated=(START + timedelta(seconds=seconds)).isoformat(),
+            attributes={"unit_of_measurement": unit},
+        )
+
+    rows = [
+        row(-601, "900"),
+        row(0, "unavailable"),
+        row(108, "6500"),
+        row(168, "unavailable"),
+        row(1082, "6.5", "kW"),
+        row(1142, "unavailable"),
+        row(1980, "6500"),
+        row(2040, "unavailable"),
+        row(2100, "0"),
+        row(2110, "500"),
+        row(2120, "-500"),
+        row(2130, "400", "kWh"),
+        dict(row(2140, "200"), entity_id="sensor.other"),
+    ]
+
+    def history(requested, since, until):
+        assert requested == entity
+        return [
+            [
+                r
+                for r in rows
+                if since <= datetime.fromisoformat(r["last_updated"]) < until
+            ]
+        ]
+
+    for i in range(1, 9):
+        end = START + i * WINDOW
+        capture_station_history(PREFIX, end, history, lambda: open_repository(url))
+    points = [
+        dict(
+            period_start_utc=START + i * WINDOW, period_end_utc=START + (i + 1) * WINDOW
+        )
+        for i in range(8)
+    ]
+    with (
+        closing(open_repository(url)) as repository,
+        repository.transaction() as session,
+    ):
+        attach_chart_evidence(
+            session, {"id": 1, "forecast_type": "baseline_household_load"}, points
+        )
+        # Both readings in the final slot persist. The plot uses the first.
+        assert session.scalar(select(func.count()).select_from(ArbitrageCapture)) == 5
+    assert [p.get("ev_adjustment_w") for p in points] == [
+        6500,
+        None,
+        None,
+        6500,
+        None,
+        None,
+        6500,
+        0,
+    ]
