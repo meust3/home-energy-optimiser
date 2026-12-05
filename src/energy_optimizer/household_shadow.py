@@ -136,62 +136,84 @@ _CAPS = text("""
 """)
 
 
-def _forecast_points(repository, params):
-    # A matching creator that finished before the earliest slot proves every
-    # candidate slot was published. Otherwise use the earliest linked success.
-    with repository.transaction() as session:
-        return session.execute(_POINTS, params).mappings().all()
+def _input_rows(repository, params):
+    # All three reads use the original issue-time cutoffs. A cancellation aborts
+    # its transaction, so retry only the failed SELECT in a fresh transaction.
+    retried = False
+    rows = []
+    for stage, query in (
+        ("forecast points", _POINTS),
+        ("observations", _OBS),
+        ("source captures", _CAPS),
+    ):
+        try:
+            with repository.transaction() as session:
+                result = session.execute(query, params).all()
+        except DatabaseQueryCanceledError:
+            if retried:
+                LOGGER.warning(
+                    "Household shadow %s canceled after retry budget used", stage
+                )
+                raise
+            retried = True
+            LOGGER.warning("Household shadow %s canceled, retrying once", stage)
+            try:
+                with repository.transaction() as session:
+                    # Only this read gets more time. Lock waits and subsequent
+                    # writes keep their limits, including on a pooled connection.
+                    session.execute(text("SET LOCAL statement_timeout = '1500ms'"))
+                    result = session.execute(query, params).all()
+            except DatabaseQueryCanceledError:
+                LOGGER.warning("Household shadow %s retry canceled", stage)
+                raise
+        rows.append(result)
+    return rows
 
 
 def read_inputs(repository, issue, model):
     lo = issue - timedelta(minutes=110)
     params = dict(issue=issue, lo=lo, earliest=lo - timedelta(hours=3), model=model)
     published, delayed, fresh = {}, {}, {}
-    try:
-        points = _forecast_points(repository, params)
-    except DatabaseQueryCanceledError:
-        LOGGER.warning("Household shadow forecast-point lookup canceled, retrying once")
-        points = _forecast_points(repository, params)
-    with repository.transaction() as session:
-        for row in points:
-            slot, base = row["slot"], row["expected_value"]
-            if not isfinite(base):
-                continue
-            if row["published"]:
-                published[slot] = base
-            actual = row["actual_value"]
-            if (
-                row["score_finished"]
-                and row["health_eligible"]
-                and row["actual_available"]
-                and actual is not None
-                and isfinite(actual)
-            ):
-                delayed[slot] = Sample(slot, actual - base)
-        observations = {r[0]: r for r in session.execute(_OBS, params)}
-        for origin, captured, state, unit, reported in session.execute(_CAPS, params):
-            if unit not in ("W", "kW") or not reported:
-                continue
-            try:
-                slot = datetime.fromisoformat(origin)
-                seen = datetime.fromisoformat(reported)
-                value = float(state) * (1000 if unit == "kW" else 1)
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if (
-                slot not in published
-                or slot not in observations
-                or seen.tzinfo is None
-                or not 0 <= (captured - seen).total_seconds() <= 300
-            ):
-                continue
-            _, site, household, ev = observations[slot]
-            if (
-                all(isfinite(w) for w in (value, site, household, ev or 0))
-                and abs(site - value) <= 0.01
-                and abs(household - (site - (ev or 0))) < 0.01
-            ):
-                fresh[slot] = Sample(slot, household - published[slot], household)
+    points, observation_rows, capture_rows = _input_rows(repository, params)
+    for row in points:
+        slot, base = row.slot, row.expected_value
+        if not isfinite(base):
+            continue
+        if row.published:
+            published[slot] = base
+        actual = row.actual_value
+        if (
+            row.score_finished
+            and row.health_eligible
+            and row.actual_available
+            and actual is not None
+            and isfinite(actual)
+        ):
+            delayed[slot] = Sample(slot, actual - base)
+    observations = {r[0]: r for r in observation_rows}
+    for origin, captured, state, unit, reported in capture_rows:
+        if unit not in ("W", "kW") or not reported:
+            continue
+        try:
+            slot = datetime.fromisoformat(origin)
+            seen = datetime.fromisoformat(reported)
+            value = float(state) * (1000 if unit == "kW" else 1)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if (
+            slot not in published
+            or slot not in observations
+            or seen.tzinfo is None
+            or not 0 <= (captured - seen).total_seconds() <= 300
+        ):
+            continue
+        _, site, household, ev = observations[slot]
+        if (
+            all(isfinite(w) for w in (value, site, household, ev or 0))
+            and abs(site - value) <= 0.01
+            and abs(household - (site - (ev or 0))) < 0.01
+        ):
+            fresh[slot] = Sample(slot, household - published[slot], household)
     return fresh, delayed
 
 
@@ -203,8 +225,12 @@ def record(repository, run, run_id, clock):
         or run.metadata.get("training_policy") != "verified_preferred"
         or run.metadata.get("alignment_version") != "full_5m_v1"
         or not run.points
-        or clock() >= first
     ):
+        return
+    if clock() >= first:
+        LOGGER.warning(
+            "Household shadow run %s missed first target before input lookup", run_id
+        )
         return
     fresh, delayed = read_inputs(repository, issue, run.model_version)
     summary = select_offset(issue, fresh, delayed)
@@ -217,6 +243,9 @@ def record(repository, run, run_id, clock):
         values.append([p.period_start_utc.isoformat(), p.expected_value, value])
     at = clock()
     if at >= first:
+        LOGGER.warning(
+            "Household shadow run %s missed first target after input lookup", run_id
+        )
         return
     body = dict(
         model=MODEL,
@@ -226,9 +255,15 @@ def record(repository, run, run_id, clock):
         decision=summary,
         points=values,
     )
-    CaptureRepository(repository).save(
-        origin=f"{MODEL}/{run_id}", kind=KIND, at=at, body=body, clock=clock
-    )
+    try:
+        CaptureRepository(repository).save(
+            origin=f"{MODEL}/{run_id}", kind=KIND, at=at, body=body, clock=clock
+        )
+    except DatabaseQueryCanceledError:
+        LOGGER.warning(
+            "Household shadow run %s canceled during capture or witness", run_id
+        )
+        raise
 
 
 def read_pair(repository, run_id):
