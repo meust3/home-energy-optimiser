@@ -1,0 +1,137 @@
+{
+  "snapshots": [
+    {
+      "at_utc": "2026-12-12T04:55:00Z",
+      "observed_at_utc": "2026-12-12T04:55:00Z",
+      "issued_at_utc": "2026-12-12T04:55:00Z",
+      "quote_end_utc": "2026-12-12T05:00:00Z",
+      "battery_kwh": 33.9,
+      "solar_kw": 4,
+      "site_kw": 4,
+      "household_kw": 4,
+      "import_rate": 0.1,
+      "export_rate": 0.01,
+      "healthy": true,
+      "intervals": [
+        { "start_utc": "2026-12-12T05:00:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:05:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:10:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:15:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:20:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:25:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:30:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:35:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:40:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:45:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:50:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:55:00Z", "solar_p50_kw": 5, "solar_p10_kw": 5, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 }
+      ]
+    },
+    {
+      "at_utc": "2026-12-12T05:00:00Z",
+      "observed_at_utc": "2026-12-12T05:00:00Z",
+      "issued_at_utc": "2026-12-12T05:00:00Z",
+      "quote_end_utc": "2026-12-12T05:05:00Z",
+      "battery_kwh": 33.9,
+      "solar_kw": 4,
+      "site_kw": 4,
+      "household_kw": 4,
+      "import_rate": 0.1,
+      "export_rate": 0.01,
+      "healthy": true,
+      "intervals": [
+        { "start_utc": "2026-12-12T05:05:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:10:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:15:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:20:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:25:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:30:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:35:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:40:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:45:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:50:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 },
+        { "start_utc": "2026-12-12T05:55:00Z", "solar_p50_kw": 4, "solar_p10_kw": 4, "demand_kw": 3.33333333, "import_rate": 0.09, "export_rate": 0.01 }
+      ]
+    },
+    {
+      "at_utc": "2026-12-12T05:55:00Z",
+      "observed_at_utc": "2026-12-12T05:55:00Z",
+      "issued_at_utc": "2026-12-12T05:55:00Z",
+      "quote_end_utc": "2026-12-12T06:00:00Z",
+      "battery_kwh": 36,
+      "solar_kw": 1,
+      "site_kw": 1,
+      "household_kw": 1,
+      "import_rate": 0.1,
+      "export_rate": 0.01,
+      "healthy": true,
+      "intervals": [],
+      "solar_pair": {
+        "observed_at_utc": "2026-12-12T05:55:00Z",
+        "today_kwh": 30,
+        "tomorrow_kwh": 33,
+        "healthy": true
+      }
+    },
+    {
+      "at_utc": "2026-12-12T10:00:00Z",
+      "observed_at_utc": "2026-12-12T10:00:00Z",
+      "issued_at_utc": "2026-12-12T10:00:00Z",
+      "quote_end_utc": "2026-12-12T10:05:00Z",
+      "battery_kwh": 29,
+      "solar_kw": 0,
+      "site_kw": 1,
+      "household_kw": 1,
+      "import_rate": 0.24,
+      "export_rate": 0.12,
+      "healthy": true,
+      "intervals": [],
+      "discretionary": {
+        "ev_ac_kwh": 0,
+        "export_ac_kwh": 2,
+        "home_need_kwh": 18,
+        "reserve_kwh": 2
+      }
+    },
+    {
+      "at_utc": "2026-12-12T19:00:00Z",
+      "observed_at_utc": "2026-12-12T19:00:00Z",
+      "issued_at_utc": "2026-12-12T19:00:00Z",
+      "quote_end_utc": "2026-12-12T19:05:00Z",
+      "battery_kwh": 13,
+      "solar_kw": 0,
+      "site_kw": 1,
+      "household_kw": 1,
+      "import_rate": 0.24,
+      "export_rate": 0.12,
+      "healthy": true,
+      "intervals": [],
+      "discretionary": {
+        "ev_ac_kwh": 6,
+        "export_ac_kwh": 0,
+        "home_need_kwh": 3,
+        "reserve_kwh": 2
+      }
+    },
+    {
+      "at_utc": "2026-12-12T21:00:00Z",
+      "observed_at_utc": "2026-12-12T21:00:00Z",
+      "issued_at_utc": "2026-12-12T21:00:00Z",
+      "quote_end_utc": "2026-12-12T21:05:00Z",
+      "battery_kwh": 10,
+      "solar_kw": 1.5,
+      "site_kw": 1,
+      "household_kw": 1,
+      "import_rate": 0.24,
+      "export_rate": 0.12,
+      "healthy": true,
+      "intervals": [],
+      "discretionary": {
+        "ev_ac_kwh": 6,
+        "export_ac_kwh": 0,
+        "home_need_kwh": 0,
+        "reserve_kwh": 2
+      }
+    }
+  ]
+}

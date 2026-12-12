@@ -15,8 +15,15 @@ rules below apply only to the optional two-route comparison.
 
 ## What the planner does
 
-From 05:00 up to 09:00 local time each forecast cycle can record one
-scenario after the linked forecast and reserve are saved. With the default
+The preferred Brisbane EV-only schedule opens at **04:00** when the vehicle
+target is 100% and both weekday and weekend departures are 07:00. The
+parent forecast and the review must both be in the morning window. Other
+configurations, including the comparison with battery sales, still open at
+05:00. Morning reviews end at 09:00 local time. The EV guard ends owned
+charging by 07:00 or an earlier departure.
+
+Each forecast cycle can record one scenario after the linked forecast
+and reserve are saved. With the default
 30-minute cycle the existing coordinator checks the intervening five-minute
 readings after the collector grace period. Each review reuses only the last
 saved household forecast, calibration and reserve components. It reads
@@ -125,7 +132,9 @@ with missing samples or a dip back to household demand reverts to 10% on a
 strong day. If the forecast falls below 80 kWh, the ordinary floor applies.
 The Decisions page shows the reserve basis and the original components.
 
-The measurement window starts no earlier than 05:00 local time. It excludes
+The measurement window for the 5% floor still starts no earlier than 05:00
+local time, even for EV reviews starting at 04:00. The earliest qualifying
+review is 05:30 after six completed five-minute samples. The window excludes
 the current slot and uses raw site consumption including any EV charging.
 The current reading must also confirm surplus before the 5% floor applies.
 It can veto a reversal but cannot replace any of the six completed slots.
@@ -162,11 +171,19 @@ When a block fails the refill target, the planner rechecks a car with a
 confirmed morning departure and remaining need, or a confirmed unplugged
 car with no outstanding request. The planner
 still sizes morning energy, direct solar, reserve and household cover using
-P10. From 09:00 local time only, it tests 10% of the Solcast P10 estimate
-plus 90% of P50 for each remaining interval. For example, a slot with
-2 kW P10 and 6 kW P50 contributes 5.6 kW to this refill check. The 90%
-weight describes how much of the gap to the expected forecast is credited.
-It does not estimate the probability of refilling. Only an adjusted path that
+P10. Only forecast intervals **from 09:00** can receive extra solar credit.
+The review time determines the share of the gap from P10 to P50.
+
+| Review in Brisbane | Solar used for the second refill check from 09:00 |
+| --- | --- |
+| 04:00 to before 05:00, preferred EV-only schedule | 10% P10 plus 90% P50 |
+| 05:00 to before 07:00, same schedule with the EV plugged in | 100% P50, the central Solcast forecast |
+| Other reviews, including all battery sale comparisons | 10% P10 plus 90% P50 |
+
+The schedule applies to initial forecasts, interim reviews and confirmed
+charging reviews. A slot with 2 kW P10 and 6 kW P50 contributes 5.6 kW at
+the 90% weight or 6 kW at full weight. Neither weight estimates the
+probability of refilling. Only an adjusted path that
 refills by 15:30 can unlock extra charging or sales. The 30-minute buffer protects
 the 16:00 goal against some forecast error.
 
@@ -236,8 +253,9 @@ second evaluation against the current slot's frozen collector input.
 This evaluation can only extend the owned interval. It cannot start a
 new session. A missing or unhealthy collector slot prevents renewal.
 
-The guard considers only the immediate EV block from an EV-only plan with
-a vehicle target. Each block must fit entirely between 05:00 and 07:00
+The guard begins refreshing idle station evidence at 03:59. It considers
+only the immediate EV block from an EV-only plan with a vehicle target.
+Each block must fit entirely between 04:00 and 07:00
 Brisbane time and end by the departure. Use the permitted 7 kW ceiling
 when sizing blocks for this site. The upper allowance is 0.583 kWh per
 five minutes. A later proposal, missing limits, stale AC power, an active
@@ -342,7 +360,11 @@ inputs still block the scenario. Each output includes the policy version,
 and evaluated floors include `reserve_stage`, `reserve_percent` and
 `reserve_kwh`. A confirmed 5% stage also records the first and last slot.
 
-The default P50 weight is `0.9`. Local replay accepts values from 0 to 1.
+Omit `--refill-p50-weight` to follow the App schedule above. With
+`--ev-only` and the full target and departures shown above, the replay
+opens at 04:00 and switches to the central forecast for plugged EV reviews
+from 05:00 until 07:00. An explicit weight overrides the schedule for the
+whole replay. Local replay accepts values from 0 to 1.
 Use `--refill-p50-weight 0.5` for the version 5 blend on the same
 five-minute blocks, `0` to disable the second check or `1` for the full
 expected Solcast estimate from 09:00. Even at 1 the raw P10 import and

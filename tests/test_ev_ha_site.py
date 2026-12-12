@@ -17,6 +17,7 @@ LIMIT = "number.ev_charger_lab_output_power_limit"
 PLAN = {
     "assumptions": {"capacity_kwh": 40, "charger_kw": 7, "discharge_efficiency": 0.95},
     "reserve_kwh": 2,
+    "morning_required_kwh": 2,
     "ev_target_percent": 100,
 }
 
@@ -97,6 +98,93 @@ def test_site_permits_one_full_block_above_reserve(site):
     assert site.start_blocker(NOW, PLAN)
     site.update(event(ids.GOODWE_BATTERY_SOC, "8", "%"))
     assert site.start_blocker(NOW, PLAN) is None
+
+
+def test_site_keeps_household_cover_through_solar_takeover(site):
+    # At 20% we have 8 kWh. The 2 kWh floor alone would allow this block.
+    plan = PLAN | {"morning_required_kwh": 7.5}
+    assert site.start_blocker(NOW, plan) == "battery_reserve_insufficient"
+    assert site.pending_blocker(NOW, plan) == "battery_reserve_insufficient"
+    site.update(event(SWITCH, "on"))
+    site.update(event(POWER, "6.6", "kW"))
+    site.update(event("sensor.ev_charger_lab_status", "charging"))
+    site.update(event(ids.GOODWE_HOUSE_CONSUMPTION, "9100", "W"))
+    assert site.running_blocker(NOW, plan) == "battery_reserve_insufficient"
+    assert site.running_blocker(NOW, PLAN) is None
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_only_monitoring_can_use_remaining_time_above_household_cover(site, pending):
+    now = NOW + timedelta(seconds=90)
+    until = NOW + timedelta(minutes=5)
+    plan = PLAN | {"morning_required_kwh": 7.41}
+    # At 20% charge only 0.59 kWh remains above cover. That covers the last
+    # 210 seconds of this interval, but a new full interval cannot be offered.
+    assert site.start_blocker(now, plan) == "battery_reserve_insufficient"
+    site.update(event(SWITCH, "on"))
+    if pending:
+        assert site.pending_blocker(now, plan) == "battery_reserve_insufficient"
+    else:
+        site.update(event(POWER, "6.6", "kW"))
+        site.update(event("sensor.ev_charger_lab_status", "charging"))
+        site.update(event(ids.GOODWE_HOUSE_CONSUMPTION, "9100", "W"))
+        assert site.running_blocker(now, plan) == "battery_reserve_insufficient"
+        assert site.confirmed_evidence(now, plan) == {}
+    assert site.periodic_blocker(now, plan, until=until, pending=pending) is None
+    for stricter in ({"reserve_kwh": 7.41}, {"morning_required_kwh": 7.9}):
+        assert (
+            site.periodic_blocker(now, plan | stricter, until=until, pending=pending)
+            == "battery_reserve_insufficient"
+        )
+    assert (
+        site.periodic_blocker(
+            NOW + timedelta(seconds=121), plan, until=until, pending=pending
+        )
+        == "charger_feedback_invalid"
+    )
+
+
+@pytest.mark.parametrize(
+    "until",
+    [
+        None,
+        NOW,
+        NOW - timedelta(seconds=1),
+        NOW + timedelta(seconds=301),
+        NOW + timedelta(minutes=1),
+        NOW.replace(tzinfo=None),
+    ],
+)
+def test_periodic_check_rejects_an_invalid_owned_interval(site, until):
+    assert site.periodic_blocker(NOW, PLAN, until=until, pending=True)
+
+
+def test_low_solar_protection_can_only_raise_the_required_energy(site):
+    site.update(event(ids.GOODWE_BATTERY_SOC, "24", "%"))
+    ordinary = PLAN | {"morning_required_kwh": 3, "household_draw_kwh": 1}
+    assert site.start_blocker(NOW, ordinary) is None
+    protected = ordinary | {"two_low_solar_days": True}
+    assert site.start_blocker(NOW, protected) == "battery_reserve_insufficient"
+    site.update(event(ids.GOODWE_BATTERY_SOC, "30", "%"))
+    assert site.start_blocker(NOW, protected) is None
+
+
+def test_low_solar_floor_still_requires_a_full_block_during_monitoring(site):
+    now = NOW + timedelta(seconds=90)
+    until = NOW + timedelta(minutes=5)
+    plan = PLAN | {"two_low_solar_days": True, "household_draw_kwh": 0}
+    site.update(event(ids.GOODWE_BATTERY_SOC, "21.25", "%"))
+    # 8.5 kWh would cover the remaining 210 seconds above 20%, but not 300.
+    assert (
+        site.periodic_blocker(now, plan, until=until, pending=True)
+        == "battery_reserve_insufficient"
+    )
+    site.update(event(ids.GOODWE_BATTERY_SOC, "30", "%"))
+    for key in ("reserve_kwh", "morning_required_kwh", "household_draw_kwh"):
+        assert (
+            site.periodic_blocker(now, plan | {key: -1}, until=until, pending=True)
+            == "battery_assumptions_invalid"
+        )
 
 
 @pytest.mark.parametrize(
@@ -282,6 +370,10 @@ def test_running_accounts_for_charger_in_house_and_original_power_report(
     [
         {},
         PLAN | {"reserve_kwh": float("nan")},
+        PLAN | {"morning_required_kwh": None},
+        PLAN | {"morning_required_kwh": float("nan")},
+        PLAN | {"morning_required_kwh": -1},
+        {k: v for k, v in PLAN.items() if k != "morning_required_kwh"},
         PLAN | {"ev_target_percent": True},
         PLAN | {"assumptions": PLAN["assumptions"] | {"charger_kw": 6.9}},
     ],

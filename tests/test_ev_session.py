@@ -68,6 +68,25 @@ def idle(now):
     return Feedback(reported_at=now, plugged=True, switch_on=False, power_w=0)
 
 
+@pytest.mark.parametrize(("minute", "allowed"), [(-1, False), (0, True), (50, True)])
+def test_first_ev_review_must_be_at_or_after_four_even_when_block_starts_at_four(
+    minute, allowed
+):
+    now = FIVE - 60 * MIN + minute * MIN
+    clock = Clock(now)
+    events = []
+    guard = EVSession(
+        clock=clock.now,
+        schedule=clock.schedule,
+        emit=events.append,
+        save=lambda _: None,
+    )
+    guard.observe(idle(now))
+    guard.review(offer(now))
+    clock.advance(now + MIN)
+    assert [event.action for event in events] == (["START"] if allowed else [])
+
+
 def test_delay_never_repeats_start_and_clock_bounds_an_unconfirmed_session(site):
     guard, clock, events, states = site
     guard.observe(idle(FIVE))

@@ -188,6 +188,22 @@ class SiteEvidence:
     def pending_blocker(self, now: datetime, plan: dict) -> str | None:
         return self._blocker(now, plan, running=True, pending=True)
 
+    def periodic_blocker(
+        self, now: datetime, plan: dict, *, until: datetime | None, pending: bool
+    ) -> str | None:
+        """Monitor an owned interval only. Never use this check to start or renew."""
+        if not (
+            isinstance(until, datetime)
+            and until.utcoffset() is not None
+            and now.utcoffset() is not None
+            and until.minute % 5 == until.second == until.microsecond == 0
+            and timedelta(0) < until - now <= SAMPLE
+        ):
+            return "owned_interval_invalid"
+        return self._blocker(
+            now, plan, running=True, pending=pending, remaining=until - now
+        )
+
     def confirmed_evidence(self, now: datetime, plan: dict) -> dict:
         """A fresh, measured charging frame for in-memory re-evaluation only."""
         if self.running_blocker(now, plan):
@@ -207,7 +223,13 @@ class SiteEvidence:
         }
 
     def _blocker(
-        self, now: datetime, plan: dict, *, running: bool, pending: bool = False
+        self,
+        now: datetime,
+        plan: dict,
+        *,
+        running: bool,
+        pending: bool = False,
+        remaining: timedelta = SAMPLE,
     ) -> str | None:
         sample = self.feedback(now)
         if (
@@ -247,7 +269,9 @@ class SiteEvidence:
             target = _number(plan["ev_target_percent"])
             if not self._vehicle_ready(now, target, running):
                 return "vehicle_not_ready"
-            return self._battery_blocker(now, plan, sample.power_w, kw, pending)
+            return self._battery_blocker(
+                now, plan, sample.power_w, kw, pending, remaining
+            )
         except _ERRORS:
             return "site_evidence_invalid"
 
@@ -264,7 +288,13 @@ class SiteEvidence:
         )
 
     def _battery_blocker(
-        self, now: datetime, plan: dict, measured_w: float, kw: float, pending: bool
+        self,
+        now: datetime,
+        plan: dict,
+        measured_w: float,
+        kw: float,
+        pending: bool,
+        remaining: timedelta,
     ) -> str | None:
         if self._runtime_soc:
             clock = datetime.fromisoformat(self._read(ids.GOODWE_TIMESTAMP, now).value)
@@ -295,18 +325,30 @@ class SiteEvidence:
         capacity = _number(assumptions["capacity_kwh"])
         efficiency = _number(assumptions["discharge_efficiency"])
         reserve = _number(plan["reserve_kwh"])
+        # Recheck the same household cover as the planner against live SOC.
+        # The takeover requirement already includes the static floor.
+        morning = _number(plan["morning_required_kwh"])
         if (
             not 0 <= reserve < capacity
+            or not 0 <= morning < capacity
             or not 0 < efficiency <= 1
             or not 0 < self._efficiency <= 1
         ):
             return "battery_assumptions_invalid"
-        required = (
-            discharge_w
-            * SAMPLE.total_seconds()
-            / 3_600_000
-            / min(efficiency, self._efficiency)
+        if plan.get("two_low_solar_days") is True:
+            # Preserve the full household draw on top of the higher floor.
+            household = _number(plan["household_draw_kwh"])
+            if household < 0:
+                return "battery_assumptions_invalid"
+            reserve = max(reserve, 0.20 * capacity)
+            morning = max(morning, 0.20 * capacity + household)
+        # A whole block above the fixed floor is always required. During
+        # periodic checks the elapsed draw has already reduced live SOC.
+        draw_per_second = discharge_w / 3_600_000 / min(efficiency, self._efficiency)
+        required = max(
+            reserve + draw_per_second * SAMPLE.total_seconds(),
+            morning + draw_per_second * remaining.total_seconds(),
         )
-        if capacity * soc / 100 < reserve + required:
+        if capacity * soc / 100 < required:
             return "battery_reserve_insufficient"
         return None
