@@ -104,10 +104,12 @@ class EVSession:
         emit: Callable[[SessionEvent], None],
         restored: SessionState | None = None,
         reassess: Callable[[datetime], None] | None = None,
+        can_renew: Callable[[datetime], bool] | None = None,
     ) -> None:
         self.clock, self.schedule = clock, schedule
         self.save, self.emit = save, emit
         self.reassess = reassess
+        self.can_renew = can_renew
         self.state = SessionState()
         self.reading: Feedback | None = None
         self._cancel: Callable[[], None] | None = None
@@ -200,6 +202,7 @@ class EVSession:
                 and end == expected.until + SAMPLE
                 and now <= expected.until + timedelta(seconds=5)
                 and self._charging(now)
+                and (self.can_renew is None or self.can_renew(now))
             ):
                 self._set(replace(expected, expires=end, until=end))
             else:
@@ -373,6 +376,7 @@ def open_session(
     emit: Callable[[SessionEvent], None],
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     reassess: Callable[[datetime], None] | None = None,
+    can_renew: Callable[[datetime], bool] | None = None,
 ) -> EVSession:
     """Bind to the host's existing event loop, independent of collector wakes.
 
@@ -430,4 +434,5 @@ def open_session(
         emit=emit,
         restored=restored,
         reassess=reassess,
+        can_renew=can_renew,
     )

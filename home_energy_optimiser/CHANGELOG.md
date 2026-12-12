@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.17
+
+- Keep the EV guard connected through quiet periods and verify its first monitoring cycle before reporting readiness.
+- Recheck charger and household limits at each renewal. Keep automatic stop timers active when commands target unrelated rooms or devices.
+
 ## 0.8.16
 
 - Review morning EV charging every five minutes while protecting household demand and targeting a full home battery by 4 pm.

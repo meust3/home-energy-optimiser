@@ -99,6 +99,25 @@ def test_site_permits_one_full_block_above_reserve(site):
     assert site.start_blocker(NOW, PLAN) is None
 
 
+@pytest.mark.parametrize(
+    "veto",
+    [
+        ("input_boolean.fast_export", "on"),
+        (ids.GOODWE_BATTERY_SOC, "5", "%"),
+        ("sensor.ev_charger_lab_status", "fault"),
+        ("device_tracker.vehicle", "away"),
+        (ids.GOODWE_HOUSE_CONSUMPTION, "10500", "W"),
+        (LIMIT, "8", "kW"),
+    ],
+)
+def test_pending_start_checks_hard_limits_while_waiting_for_power(site, veto):
+    site.update(event(SWITCH, "on"))
+    site.update(event(ids.GOODWE_HOUSE_CONSUMPTION, "8400", "W"))
+    assert not site.pending_blocker(NOW, PLAN)
+    site.update(event(*veto))
+    assert site.pending_blocker(NOW, PLAN)
+
+
 def test_distinct_pv_adjusted_discharge_limit_and_total_ac_limit():
     site = make_site(discharge=9300)
     assert site.start_blocker(NOW, PLAN)
