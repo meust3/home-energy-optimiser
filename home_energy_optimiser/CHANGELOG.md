@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.15
+
+- If a database timeout interrupts a household shadow forecast input, the app retries that read once with a 1.5 second limit. Logs identify the failure stage. The forecast must still be recorded before its first target. The issued forecast, reserve settings and read-only battery behaviour are unchanged.
+
 ## 0.8.14
 
 - With a chart charger configured, each collector cycle reads the last three completed five-minute intervals from Home Assistant Recorder. The optimiser stores timestamped station power samples and uses them to fill missing EV chart intervals. Short updates between polls are retained, including zero-power readings.

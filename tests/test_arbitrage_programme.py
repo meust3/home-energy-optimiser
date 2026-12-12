@@ -210,6 +210,60 @@ def test_household_shadow_point_query_cancellation(capture_db, cancel_count):
         event.remove(repo.engine, "before_cursor_execute", cancel_lookup)
 
 
+@pytest.mark.parametrize("lookup", ["_POINTS", "_OBS", "_CAPS"])
+def test_shadow_packet_survives_slow_input_read(capture_db, lookup):
+    from types import SimpleNamespace
+
+    from sqlalchemy import event
+
+    from energy_optimizer import household_shadow as shadow
+
+    repo, _ = capture_db
+    if repo.backend != "postgresql":
+        pytest.skip("Production input deadlines use PostgreSQL")
+    first = T + shadow.STEP
+    run = SimpleNamespace(
+        created_at_utc=T,
+        horizon_start_utc=first,
+        model_version=shadow.CURRENT_FORECAST_MODEL_VERSION,
+        metadata=dict(
+            training_policy="verified_preferred", alignment_version="full_5m_v1"
+        ),
+        points=[
+            SimpleNamespace(
+                period_start_utc=first + i * shadow.STEP, expected_value=1000
+            )
+            for i in range(288)
+        ],
+    )
+    timeouts = []
+
+    def set_app_limits(conn):
+        conn.exec_driver_sql("SET LOCAL statement_timeout='500ms'")
+        conn.exec_driver_sql("SET LOCAL lock_timeout='500ms'")
+
+    def slow_read(conn, cursor, statement, parameters, context, executemany):
+        if context.compiled and context.compiled.statement is getattr(shadow, lookup):
+            cursor.execute(
+                "SELECT current_setting('statement_timeout'),"
+                " current_setting('lock_timeout')"
+            )
+            timeouts.append(cursor.fetchone())
+            cursor.execute("SELECT pg_sleep(0.65)")
+
+    event.listen(repo.engine, "begin", set_app_limits)
+    event.listen(repo.engine, "before_cursor_execute", slow_read)
+    try:
+        shadow.record(repo, run, 42, lambda: T + timedelta(seconds=45))
+        pair = shadow.read_pair(repo, 42)
+        assert pair is not None and len(pair["points"]) == 288
+        assert all(base == candidate == 1000 for _, base, candidate in pair["points"])
+        assert timeouts == [("500ms", "500ms"), ("1500ms", "500ms")]
+    finally:
+        event.remove(repo.engine, "begin", set_app_limits)
+        event.remove(repo.engine, "before_cursor_execute", slow_read)
+
+
 def test_capture_post_commit_witness_immutability_and_rollback(capture_db):
     repo, url = capture_db
     store = CaptureRepository(repo)
