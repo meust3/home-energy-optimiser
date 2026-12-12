@@ -54,6 +54,9 @@ class Evidence:
     def start_blocker(self, now, plan):
         return self.blocker
 
+    def pending_blocker(self, now, plan):
+        return self.blocker
+
     def running_blocker(self, now, plan):
         return self.blocker
 
@@ -88,6 +91,9 @@ class Bus:
             }
         )
 
+    async def wait_closed(self):
+        await self.disconnected.wait()
+
     async def station_snapshot(self, prefix):
         return [{"entity_id": POWER, "sample": self.sample}]
 
@@ -107,6 +113,10 @@ class Bus:
                 {"entity_id": entity, "device_id": device, "platform": "sems"}
                 for entity, device in ((SWITCH, "station"), (POWER, self.power_device))
             ]
+        if kind == "config/device_registry/list":
+            return [{"id": "station", "area_id": "garage", "labels": ["ev"]}]
+        if kind == "config/area_registry/list":
+            return [{"area_id": "garage", "floor_id": "ground", "labels": []}]
         if kind == "get_states":
             return [{"entity_id": POWER, "sample": self.sample}]
         assert kind == "call_service"
@@ -229,6 +239,41 @@ def test_unverified_device_pair_never_gets_control(tmp_path):
     asyncio.run(run())
 
 
+def test_conflicting_control_while_waiting_for_power_stops_immediately(tmp_path):
+    async def run():
+        bus = Bus()
+        owner = connection(tmp_path, bus)
+        await owner.connect()
+        owner.review(offer())
+        await owner.drain()
+        bus.now += timedelta(seconds=40)
+        await owner.refresh()
+        assert bus.actions == ["turn_on"]
+        owner.site.blocker = "site_control_conflict"
+        await owner.refresh()
+        await owner.drain()
+        assert bus.actions == ["turn_on", "turn_off", "create", PHONE]
+        await owner.close()
+
+    asyncio.run(run())
+
+
+def test_unattributed_start_loses_ownership_and_warns_the_operator(tmp_path):
+    async def run():
+        bus = Bus()
+        owner = connection(tmp_path, bus)
+        await owner.connect()
+        send = bus.command
+        bus.command = lambda service, user: send(service, user=None)
+        owner.review(offer())
+        await owner.drain()
+        assert owner.guard.state.phase == "manual"
+        assert bus.actions == ["turn_on", "create", PHONE]
+        await owner.close()
+
+    asyncio.run(run())
+
+
 def test_clock_cutoff_stops_even_without_further_evidence(tmp_path):
     async def run():
         bus = Bus()
@@ -274,7 +319,98 @@ def test_read_only_verifier_cannot_create_a_session(monkeypatch):
     assert set(bus.handlers) == {"call_service", "state_changed"}
 
 
-def test_delayed_confirmation_triggers_new_evaluation_once_per_block(tmp_path):
+def test_live_host_survives_idle_wait_and_releases_socket_on_disconnect(tmp_path):
+    from energy_optimizer.ev_ha_runtime import EVGuardHost
+
+    async def run():
+        bus = Bus()
+        bus.disconnected = asyncio.Event()
+        owner = connection(tmp_path, bus)
+        await owner.connect()
+        host = EVGuardHost(options=OPTIONS, token="", checkpoint=owner.checkpoint)
+        host._loop = asyncio.get_running_loop()
+        task = asyncio.create_task(host._watch(owner))
+        try:
+            await asyncio.sleep(1.15)
+            if task.done():
+                task.result()
+                pytest.fail("Stopped while the station was still connected")
+            assert host._connection is owner
+            bus.disconnected.set()
+            await asyncio.wait_for(task, timeout=2)
+            assert bus.actions == []
+        finally:
+            await owner.close()
+
+    asyncio.run(run())
+
+
+def test_unrelated_area_commands_cannot_cancel_an_owned_stop(tmp_path):
+    async def run():
+        bus = Bus()
+        owner = connection(tmp_path, bus)
+        await owner.connect()
+        owner.review(offer())
+        await owner.drain()
+        for group in ("area_id", "label_id", "floor_id", "device_id"):
+            bus.handlers["call_service"](
+                {
+                    "data": {
+                        "domain": "homeassistant",
+                        "service": "turn_on",
+                        "service_data": {group: ["unrelated"]},
+                    },
+                    "context": {"user_id": "owner"},
+                }
+            )
+        bus.handlers["call_service"](
+            {
+                "data": {"domain": "switch", "service": "toggle", "service_data": {}},
+            }
+        )
+        assert owner.guard.state.phase == "starting"
+        await owner.close()
+        assert bus.actions[:2] == ["turn_on", "turn_off"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("field", "target"),
+    [
+        ("device_id", "station"),
+        ("area_id", "garage"),
+        ("floor_id", "ground"),
+        ("label_id", "ev"),
+        ("entity_id", "all"),
+    ],
+)
+def test_station_group_handoff_warns_and_relinquishes(tmp_path, field, target):
+    async def run():
+        bus = Bus()
+        owner = connection(tmp_path, bus)
+        await owner.connect()
+        owner.review(offer())
+        await owner.drain()
+        bus.handlers["call_service"](
+            {
+                "data": {
+                    "domain": "switch",
+                    "service": "turn_on",
+                    "service_data": {field: [target]},
+                },
+                "context": {"user_id": "owner"},
+            }
+        )
+        assert owner.guard.state.phase == "manual"
+        await owner.close()
+        assert bus.actions == ["turn_on", "create", PHONE]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("veto", [None, "charger_feedback_invalid", "site_power_limit"])
+def test_delayed_confirmation_triggers_new_evaluation_once_per_block(tmp_path, veto):
     async def run():
         bus = Bus()
         begin = AT - timedelta(minutes=5)
@@ -317,10 +453,16 @@ def test_delayed_confirmation_triggers_new_evaluation_once_per_block(tmp_path):
         bus.sample = Feedback(bus.now, True, True, 6570)
         await owner.refresh()
         assert checks == [6600]
+        owner.site.blocker = veto
         bus.now = AT
         owner.guard._expire(owner.guard.state)
-        assert owner.guard.state.until == AT + timedelta(minutes=5)
-        assert bus.actions == ["turn_on"]
+        await owner.drain()
+        if veto:
+            assert owner.guard.state.phase == "stopping"
+            assert bus.actions == ["turn_on", "turn_off"]
+        else:
+            assert owner.guard.state.until == AT + timedelta(minutes=5)
+            assert bus.actions == ["turn_on"]
         await owner.close()
 
     asyncio.run(run())

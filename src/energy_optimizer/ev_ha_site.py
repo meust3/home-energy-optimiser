@@ -185,6 +185,9 @@ class SiteEvidence:
     def running_blocker(self, now: datetime, plan: dict) -> str | None:
         return self._blocker(now, plan, running=True)
 
+    def pending_blocker(self, now: datetime, plan: dict) -> str | None:
+        return self._blocker(now, plan, running=True, pending=True)
+
     def confirmed_evidence(self, now: datetime, plan: dict) -> dict:
         """A fresh, measured charging frame for in-memory re-evaluation only."""
         if self.running_blocker(now, plan):
@@ -203,13 +206,17 @@ class SiteEvidence:
             "reported_at_utc": self._read(self._power, now).reported,
         }
 
-    def _blocker(self, now: datetime, plan: dict, *, running: bool) -> str | None:
+    def _blocker(
+        self, now: datetime, plan: dict, *, running: bool, pending: bool = False
+    ) -> str | None:
         sample = self.feedback(now)
         if (
             not sample
             or not sample.plugged
-            or sample.switch_on != running
-            or (sample.power_w > 0) != running
+            or (
+                not pending
+                and (sample.switch_on != running or (sample.power_w > 0) != running)
+            )
         ):
             return "charger_feedback_invalid"
         try:
@@ -220,9 +227,11 @@ class SiteEvidence:
                 and sample.power_w <= limit * 1000
             ):
                 return "charger_limit_invalid"
+            allowed = {"charging" if running else "available"}
+            if pending:
+                allowed.add("available")
             if (
-                self._read(self._status, now).value
-                != ("charging" if running else "available")
+                self._read(self._status, now).value not in allowed
                 or self._read(self._automatic, now).value != "off"
                 or self._read(self._mode, now).value != "fast"
             ):
@@ -238,7 +247,7 @@ class SiteEvidence:
             target = _number(plan["ev_target_percent"])
             if not self._vehicle_ready(now, target, running):
                 return "vehicle_not_ready"
-            return self._battery_blocker(now, plan, sample.power_w, kw)
+            return self._battery_blocker(now, plan, sample.power_w, kw, pending)
         except _ERRORS:
             return "site_evidence_invalid"
 
@@ -255,7 +264,7 @@ class SiteEvidence:
         )
 
     def _battery_blocker(
-        self, now: datetime, plan: dict, measured_w: float, kw: float
+        self, now: datetime, plan: dict, measured_w: float, kw: float, pending: bool
     ) -> str | None:
         if self._runtime_soc:
             clock = datetime.fromisoformat(self._read(ids.GOODWE_TIMESTAMP, now).value)
@@ -271,6 +280,10 @@ class SiteEvidence:
         # House already includes the EV when renewing. Allow for the full
         # modelled draw even when the charger is temporarily throttled.
         load_w = house - measured_w + kw * 1000
+        if pending and measured_w == 0:
+            # The meter can see charging before SEMS. Check the actual total
+            # without counting the EV twice. No renewal is allowed in this phase.
+            load_w = max(house, kw * 1000)
         discharge_w = max(0.0, load_w - pv)
         if (
             load_w > _AC_LIMIT_W

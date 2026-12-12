@@ -32,7 +32,7 @@ from energy_optimizer.solar_headroom_replay import VehicleChargeTarget
 from energy_optimizer.timestamps import aware_datetime
 
 SUPERVISOR_CORE_API_URL = "http://supervisor/core/api"
-APP_VERSION = "0.8.16"
+APP_VERSION = "0.8.17"
 HEALTH_PORT = 8099
 OPTIONS_PATH_ENV = "HOME_ENERGY_APP_OPTIONS_PATH"
 SUPERVISOR_OPTIONS_PATH = Path("/data/options.json")

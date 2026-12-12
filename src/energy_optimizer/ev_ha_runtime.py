@@ -28,12 +28,14 @@ def _utc() -> datetime:
 
 def _targets(data: dict, name: str) -> list[str]:
     value = data.get(name, [])
-    return [value] if isinstance(value, str) else value
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",")]
+    return value if isinstance(value, list) else []
 
 
 async def _identity(
     socket: CoreSocket, switch: str, power: str, phone: str
-) -> tuple[str, str]:
+) -> tuple[str, dict[str, set[str]]]:
     user = await socket.request("auth/current_user")
     config = await socket.request("get_config")
     services = await socket.request("get_services")
@@ -59,7 +61,24 @@ async def _identity(
     device = pair.get(switch)
     if not device or device != pair.get(power):
         raise RuntimeError("Unverified SEMS station")
-    return operator, device
+    # A command for a different room must never disarm our stop timer.
+    entry = next(e for e in entities if e["entity_id"] == switch)
+    devices = await socket.request("config/device_registry/list")
+    station = next((d for d in devices if d["id"] == device), None)
+    if not station:
+        raise RuntimeError("Missing SEMS device")
+    area_id = entry.get("area_id") or station.get("area_id")
+    areas = await socket.request("config/area_registry/list")
+    area = next((a for a in areas if a.get("area_id") == area_id), {})
+    labels = {
+        label for item in (entry, station, area) for label in item.get("labels") or []
+    }
+    return operator, {
+        "device_id": {device},
+        "area_id": {area_id} if area_id else set(),
+        "floor_id": {area["floor_id"]} if area.get("floor_id") else set(),
+        "label_id": labels,
+    }
 
 
 async def _verify(options: HomeAssistantAppOptions, socket: CoreSocket) -> None:
@@ -121,7 +140,8 @@ class EVConnection:
         self.tasks: set[asyncio.Task] = set()
         self.plan: dict = {}
         self.ready = False
-        self.operator = self.device = ""
+        self.operator = ""
+        self.groups: dict[str, set[str]] = {}
         self.pending: dict[str, str | None] = {}
         self.changed: set[str] | None = None
         self.latest = None
@@ -130,12 +150,16 @@ class EVConnection:
         self._delivered = delivered if delivered is not None else set()
 
     async def connect(self) -> None:
-        self.operator, self.device = await _identity(
+        self.operator, self.groups = await _identity(
             self.socket, self.switch, self.power, self.phone
         )
         try:
             self.guard = open_session(
-                self.checkpoint, clock=self.clock, emit=self._emit
+                self.checkpoint,
+                clock=self.clock,
+                emit=self._emit,
+                can_renew=lambda now: self.ready
+                and self.site.running_blocker(now, self.plan) is None,
             )
         except (ValueError, OSError, TypeError, OverflowError):
             await self._alert("checkpoint_unreadable")
@@ -156,15 +180,12 @@ class EVConnection:
             return
         target = data["service_data"]
         entities = _targets(target, "entity_id")
-        devices = _targets(target, "device_id")
-        broad = any(key in target for key in ("area_id", "floor_id", "label_id"))
-        if (
-            (entities or devices)
-            and not broad
-            and not (
-                self.switch in entities or "all" in entities or self.device in devices
-            )
-        ):
+        broad = "all" in entities or any(
+            value in targets
+            for name, targets in self.groups.items()
+            for value in _targets(target, name)
+        )
+        if self.switch not in entities and not broad:
             return
         context = event.get("context") or {}
         if (
@@ -172,7 +193,6 @@ class EVConnection:
             and service in self.pending
             and self.pending[service] is None
             and entities == [self.switch]
-            and not devices
             and not broad
             and context.get("user_id") == self.operator
             and context.get("id")
@@ -181,7 +201,17 @@ class EVConnection:
             # only one matching event and verify its context on return.
             self.pending[service] = context["id"]
             return
+        state = self.guard.state
         self.guard.manual_override()
+        if broad and state.phase in _ACTIVE:
+            self._emit(
+                SessionEvent(
+                    self.clock(),
+                    state.session_id,
+                    "CHECK",
+                    "group command took over charging",
+                )
+            )
 
     def _state(self, event: dict) -> None:
         data = event["data"]
@@ -212,7 +242,11 @@ class EVConnection:
             self.site.update(snapshot.get(entity, {"entity_id": entity}))
         self.changed = None
         self._observe()
-        if self.guard.state.phase == "charging":
+        if self.guard.state.phase == "starting":
+            reason = self.site.pending_blocker(self.clock(), self.plan)
+            if reason:
+                self.guard.safety_stop(reason)
+        elif self.guard.state.phase == "charging":
             reason = self.site.running_blocker(self.clock(), self.plan)
             if reason:
                 self.guard.safety_stop(reason)
@@ -306,10 +340,12 @@ class EVConnection:
             context = (reply or {}).get("context") or {}
             if not context.get("id") or context["id"] != self.pending[service]:
                 raise RuntimeError("EV ownership not confirmed")
-        except RuntimeError:
+        except (RuntimeError, AttributeError, TypeError):
             _LOG.error("EV switch request unconfirmed")
             if self.guard.state.session_id == event.session_id:
                 self.guard.communication_lost()
+            else:
+                await self._alert("uncertain handover", event.session_id)
         finally:
             self.pending.pop(service, None)
 
@@ -429,8 +465,6 @@ class EVGuardHost:
                     )
                     try:
                         await connection.connect()
-                        self._connection = connection
-                        _LOG.info("EV guard connected, waiting for fresh reviews")
                         await self._watch(connection)
                     finally:
                         self._connection = None
@@ -454,16 +488,32 @@ class EVGuardHost:
         closed = asyncio.create_task(connection.socket.wait_closed())
         try:
             until = self._loop.time() + 30
+            first_refresh = True
             while not self._closing.is_set():
-                if (await asyncio.wait({closed}, timeout=1)).done:
+                done, _ = await asyncio.wait({closed}, timeout=1)
+                if closed in done or self._closing.is_set():
                     return
+                if self._connection is None:
+                    self._connection = connection
+                    _LOG.info(
+                        "EV guard connected and monitoring. Session phase=%s",
+                        connection.guard.state.phase,
+                    )
                 if self._loop.time() < until:
                     continue
                 local = connection.clock().astimezone(LOCAL)
-                if (4, 59) <= (local.hour, local.minute) < (7, 0) or (
-                    connection.guard.state.phase in _ACTIVE
+                if (
+                    first_refresh
+                    or (4, 59) <= (local.hour, local.minute) < (7, 0)
+                    or (connection.guard.state.phase in _ACTIVE)
                 ):
                     await connection.refresh()
+                    if first_refresh:
+                        _LOG.info(
+                            "EV monitoring cycle complete. Fresh station feedback=%s",
+                            connection.latest is not None,
+                        )
+                        first_refresh = False
                 until = self._loop.time() + 30
         finally:
             closed.cancel()
