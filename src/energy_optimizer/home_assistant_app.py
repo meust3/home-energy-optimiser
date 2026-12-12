@@ -3,8 +3,10 @@
 import json
 import os
 import threading
+from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal
@@ -22,11 +24,15 @@ from energy_optimizer.models import (
     BatterySignConvention,
     ConfidenceLevel,
     GridSignConvention,
+    HomeAssistantState,
 )
+from energy_optimizer.parsing import parse_number
 from energy_optimizer.persistence import ApplicationRepository, open_repository
+from energy_optimizer.solar_headroom_replay import VehicleChargeTarget
+from energy_optimizer.timestamps import aware_datetime
 
 SUPERVISOR_CORE_API_URL = "http://supervisor/core/api"
-APP_VERSION = "0.8.15"
+APP_VERSION = "0.8.16"
 HEALTH_PORT = 8099
 OPTIONS_PATH_ENV = "HOME_ENERGY_APP_OPTIONS_PATH"
 SUPERVISOR_OPTIONS_PATH = Path("/data/options.json")
@@ -52,6 +58,15 @@ class HomeAssistantAppOptions(BaseModel):
     ev_chart_charger_prefix: str = Field(
         default="", pattern=r"^(?:sensor\.ev_charger_[a-z0-9_]+)?$"
     )
+    ev_guard_enabled: bool = Field(default=False, strict=True)
+    ev_guard_notify_service: str = Field(
+        default="", pattern=r"^(?:mobile_app_[a-z0-9_]+)?$", repr=False
+    )
+    ev_guard_charger_switch: str = Field(
+        default="",
+        pattern=r"^(?:switch\.ev_charger_[a-z0-9_]+_start_charging)?$",
+        repr=False,
+    )
     ev_validation_start: str = ""
     ev_validation_reference: str = Field(
         default="", pattern=r"^(?:sensor\.[a-z0-9_]+)?$"
@@ -60,8 +75,6 @@ class HomeAssistantAppOptions(BaseModel):
     @model_validator(mode="after")
     def validate_ev_comparison(self):
         if self.ev_validation_start or self.ev_validation_reference:
-            from energy_optimizer.timestamps import aware_datetime
-
             if (
                 not self.ev_chart_charger_prefix
                 or not self.ev_validation_reference
@@ -135,9 +148,33 @@ class HomeAssistantAppOptions(BaseModel):
     shadow_max_discharge_power_w: float = Field(default=0, ge=0)
     shadow_import_limit_w: float = Field(default=0, ge=0)
     shadow_discharge_efficiency: float = Field(default=0.95, gt=0, le=1)
+    solar_headroom_enabled: bool = False
+    solar_headroom_ev_only: bool = True
+    solar_headroom_charger_kw: float = Field(default=0, ge=0, allow_inf_nan=False)
+    ev_target_percent: float = Field(default=0, ge=0, le=100, allow_inf_nan=False)
+    ev_usable_kwh: float = Field(default=0, ge=0, allow_inf_nan=False)
+    ev_weekday_departure: str = ""
+    ev_weekend_departure: str = ""
+    ev_energy_required_entity: str = Field(
+        default="", pattern=r"^(?:(?:sensor|input_number)\.[a-z0-9_]+)?$"
+    )
+    ev_ready_by_entity: str = Field(
+        default="", pattern=r"^(?:(?:sensor|input_datetime)\.[a-z0-9_]+)?$"
+    )
+
+    @property
+    def vehicle_target(self) -> VehicleChargeTarget | None:
+        return VehicleChargeTarget.from_settings(
+            target_percent=self.ev_target_percent,
+            usable_kwh=self.ev_usable_kwh,
+            weekday_departure=self.ev_weekday_departure,
+            weekend_departure=self.ev_weekend_departure,
+        )
 
     @model_validator(mode="after")
     def validate_forecast_schedule(self):
+        # Validate the entire target before the forecast worker is started.
+        _ = self.vehicle_target
         if self.forecast_alignment_minutes not in {5, 10, 15, 20, 30, 60}:
             raise ValueError("unsupported forecast alignment")
         if self.forecast_interval_minutes % self.forecast_alignment_minutes:
@@ -153,6 +190,43 @@ class HomeAssistantAppOptions(BaseModel):
             raise ValueError("shadow decisioning requires forecast operations")
         if self.shadow_decisioning_enabled and not self.reserve_snapshot_enabled:
             raise ValueError("shadow decisioning requires reserve snapshots")
+        if self.solar_headroom_enabled and not self.shadow_decisioning_enabled:
+            raise ValueError("solar headroom requires shadow decisioning")
+        return self
+
+    @model_validator(mode="after")
+    def validate_ev_guard(self) -> "HomeAssistantAppOptions":
+        """Bind the optional EV guard to the monitored station and reviewed policy."""
+        charger = self.ev_chart_charger_prefix.removeprefix("sensor.")
+        if self.ev_guard_charger_switch and (
+            not charger
+            or self.ev_guard_charger_switch != f"switch.{charger}_start_charging"
+        ):
+            raise ValueError("EV guard switch must match the monitored charger")
+        if not self.ev_guard_enabled:
+            return self
+        if not self.ev_guard_charger_switch or not self.ev_guard_notify_service:
+            raise ValueError("EV guard requires a charger switch and phone alerts")
+        if not (
+            self.solar_headroom_enabled
+            and self.solar_headroom_ev_only
+            and self.ev_vehicle_enabled
+            and not self.shadow_allow_non_hold_recommendations
+            and self.sign_convention_confidence != "unconfirmed"
+            and 0 < self.solar_headroom_charger_kw <= 7
+            and 0 < self.shadow_max_discharge_power_w <= 9999
+        ):
+            raise ValueError(
+                "EV guard requires EV-only planning and confirmed power limits"
+            )
+        if not (
+            self.timezone == "Australia/Brisbane"
+            and self.ev_target_percent == 100
+            and self.ev_weekday_departure == self.ev_weekend_departure == "07:00"
+        ):
+            raise ValueError(
+                "EV guard requires a 100% target and daily 07:00 Brisbane cutoff"
+            )
         return self
 
     @model_validator(mode="after")
@@ -273,6 +347,8 @@ def app_environment(
         "CONTEXT_COLLECTION_ENABLED": str(options.context_collection_enabled).lower(),
         "CONTEXT_MAPPING_JSON": options.context_mapping_json,
         "EV_CHARGING_ENTITY": options.ev_charging_entity.strip(),
+        "EV_ENERGY_REQUIRED_ENTITY_ID": options.ev_energy_required_entity,
+        "EV_READY_BY_ENTITY_ID": options.ev_ready_by_entity,
         "EV_PLUGGED_ENTITY": options.ev_plugged_entity.strip(),
         "EV_ONLINE_ENTITY": options.ev_online_entity.strip(),
         "EV_SOC_ENTITY": options.ev_soc_entity.strip(),
@@ -368,6 +444,29 @@ def validate_startup(
         )
 
 
+def _confirmation_input(
+    packet: dict, decision_id: int, slot: datetime, created: datetime
+) -> str | None:
+    """Freeze original inputs, including missing station power at the start edge."""
+    try:
+        current = packet.get("review", packet)
+        obs = current["observation"]
+        origin = packet.get("review", packet["decision"])
+        if (
+            packet["decision"]["id"] != decision_id
+            or aware_datetime(origin["created_at_utc"]) != created
+            or aware_datetime(obs["slot_utc"]) != slot
+            or not slot <= aware_datetime(obs["observed_at_utc"]) <= created
+            or created >= slot + timedelta(minutes=5)
+            or obs.get("telemetry_is_healthy") is not True
+            or obs.get("reprocessed_at_utc") is not None
+        ):
+            return None
+        return json.dumps(packet, default=lambda dt: dt.isoformat(), allow_nan=False)
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+
 @dataclass
 class AppHealth:
     """Thread-safe, non-secret collector heartbeat exposed to Supervisor."""
@@ -414,10 +513,24 @@ class AppHealth:
     _reserve_failures: int = 0
     _shadow_failures: int = 0
     _outcome_failures: int = 0
+    _headroom_review: tuple[int, datetime, dict[str, Any]] | None = field(
+        default=None, init=False, repr=False
+    )
+    _headroom_power: dict[str, Any] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _headroom_consumer: Callable[[dict[str, Any]], None] | None = field(
+        default=None, init=False, repr=False
+    )
+    _charger_provider: Callable[[datetime], dict[str, Any]] | None = field(
+        default=None, init=False, repr=False
+    )
+    _confirmation_packet: str | None = field(default=None, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def record_success(self, observation: Any) -> None:
         with self._lock:
+            self._confirmation_packet = None
             self.database = "healthy"
             self.home_assistant = "healthy"
             self.collector = "healthy"
@@ -471,6 +584,7 @@ class AppHealth:
 
     def record_failure(self, component: str) -> None:
         with self._lock:
+            self._confirmation_packet = None
             if component == "database":
                 self._database_failures += 1
                 if self._database_failures >= 3:
@@ -534,6 +648,133 @@ class AppHealth:
         with self._lock:
             self.shadow_decisioning = "healthy" if enabled else "disabled"
             self.shadow_outcome_scoring = "healthy" if enabled else "disabled"
+
+    def record_headroom_power(
+        self, slot_utc: datetime, state: HomeAssistantState | None
+    ) -> None:
+        """Retain only one station sample for the optional morning comparison."""
+        reading = {}
+        if state is not None and state.last_reported is not None:
+            unit = state.attributes.get("unit_of_measurement")
+            power = parse_number(state.state)
+            if unit in ("W", "kW") and power is not None and power >= 0:
+                reading = {
+                    "slot_utc": slot_utc.astimezone(UTC),
+                    "last_reported": state.last_reported,
+                    "power": power,
+                    "unit": unit,
+                }
+        with self._lock:
+            self._headroom_power = reading
+
+    def headroom_charger_reading(self, now: datetime) -> dict[str, Any]:
+        """Use the guard's report time only for the same measured AC power."""
+        now = now.astimezone(UTC)
+        slot = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
+        with self._lock:
+            if self._headroom_power.get("slot_utc") != slot:
+                return {}
+            collected = self._headroom_power
+            provider = self._charger_provider
+        if provider is None:
+            return collected.copy()
+        try:
+            sample = provider(now)
+            reported = aware_datetime(sample["last_reported"]).astimezone(UTC)
+            multipliers = {"W": 1, "kW": 1000}
+            if (
+                aware_datetime(sample["slot_utc"]) != slot
+                or reported < collected["last_reported"]
+                or not timedelta(0) <= now - reported <= timedelta(minutes=2)
+                or type(sample["power"]) not in (int, float)
+                or sample["power"] * multipliers[sample["unit"]]
+                != collected["power"] * multipliers[collected["unit"]]
+            ):
+                return {}
+        except (KeyError, TypeError, ValueError, OverflowError, OSError, RuntimeError):
+            return {}
+        with self._lock:
+            if (
+                collected is not self._headroom_power
+                or provider is not self._charger_provider
+            ):
+                return {}
+        return {**collected, "last_reported": reported}
+
+    def set_headroom_consumer(
+        self,
+        consumer: Callable[[dict[str, Any]], None] | None,
+        charger_reading: Callable[[datetime], dict[str, Any]] | None = None,
+    ) -> None:
+        """Attach a nonblocking sink for new reviews. Never replay stored advice."""
+        with self._lock:
+            self._headroom_consumer = consumer
+            self._charger_provider = charger_reading if consumer is not None else None
+            self._confirmation_packet = None
+
+    def record_headroom_review(
+        self,
+        decision_id: int,
+        timestamp: datetime,
+        plan: dict[str, Any],
+        *,
+        confirmation_source: dict | None = None,
+    ) -> None:
+        """Keep a single advisory result in memory, outside Supervisor health."""
+        timestamp = timestamp.astimezone(UTC)
+        review = (decision_id, timestamp, plan)
+        with self._lock:
+            self._headroom_review = review
+            self._confirmation_packet = None
+            consumer = self._headroom_consumer
+            allow_confirmation = self._charger_provider is not None
+            slot = self.last_slot_utc
+        if allow_confirmation and confirmation_source and slot is not None:
+            packet = _confirmation_input(
+                confirmation_source, decision_id, slot, timestamp
+            )
+            with self._lock:
+                if (
+                    self._headroom_review is review
+                    and self._headroom_consumer is consumer
+                    and self.last_slot_utc == slot
+                ):
+                    self._confirmation_packet = packet
+        if consumer is not None:
+            consumer(deepcopy(plan))
+
+    def confirmed_ev_input(self, now: datetime) -> str | None:
+        """Return a frozen in-memory input only during its originating slot."""
+        with self._lock:
+            if (
+                self._confirmation_packet is None
+                or self._headroom_review is None
+                or self.collector != "healthy"
+                or self.home_assistant != "healthy"
+                or self.database != "healthy"
+                or self.last_slot_utc is None
+                or not self._headroom_review[1]
+                <= now
+                < self.last_slot_utc + timedelta(minutes=5)
+            ):
+                return None
+            return self._confirmation_packet
+
+    def latest_headroom_review(
+        self, decision_id: int, *, now: datetime
+    ) -> dict[str, Any] | None:
+        """Only expose a matching decision during its current five-minute slot."""
+        with self._lock:
+            if self._headroom_review is None:
+                return None
+            parent, reviewed, plan = self._headroom_review
+            if (
+                parent != decision_id
+                or reviewed > now
+                or reviewed.timestamp() // 300 != now.timestamp() // 300
+            ):
+                return None
+            return {**plan, "created_at_utc": _iso(reviewed)}
 
     def record_shadow_decision(
         self, *, timestamp: datetime, status: str, successful: bool

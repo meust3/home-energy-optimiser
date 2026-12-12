@@ -10,7 +10,7 @@ function setup(decision) {
     $: id => registry[id] ||= {innerHTML: ''}, setState() {},
     safeText: String, localTime: String, absolute: Math.abs,
     energy: value => value == null ? 'Unavailable' : `${value} kWh`,
-    money: String, percent: String,
+    money: String, percent: String, definition: rows => JSON.stringify(rows),
     request: async (_, resource) => resource === 'decisions/latest'
       ? {available: true, decision} : {empty: true},
   });
@@ -25,6 +25,31 @@ function decision(version, margin, selected = 'HOLD') {
     candidates: [{action: 'HOLD', feasible: true, reserve_margin_after_kwh: margin,
       blocking_constraints_json: [], warning_constraints_json: []}]};
 }
+
+test('EV-only reviews explain an unplugged hold and an unknown export limit', () => {
+  const {context} = setup(decision());
+  const panel = context.solarHeadroomPanel({}, {
+    action: 'HOLD', assumptions: {ev_only: true}, windows: [],
+    blockers: ['ev_only_export_disabled'], reasons: ['export_limit_unknown'],
+  });
+  assert.match(panel, /EV charging only/);
+  assert.match(panel, /EV unplugged/);
+  assert.match(panel, /Site export limit unverified/);
+  assert.match(panel, /no command issued/);
+  assert.doesNotMatch(panel, /Tentative battery export/);
+});
+
+test('an EV percentage target shows the vehicle charge and remaining AC budget', () => {
+  const {context} = setup(decision());
+  const panel = context.solarHeadroomPanel({}, {
+    action: 'HOLD', assumptions: {ev_only: true}, windows: [],
+    ev_soc_percent: 79, ev_target_percent: 80, ev_target_budget_ac_kwh: 0.35,
+    ev_telemetry_allowance_kwh: 0.45, blockers: [], reasons: ['vehicle_soc_target'],
+  });
+  assert.match(panel, /79 \/ 80/);
+  assert.match(panel, /0.35 kWh/);
+  assert.match(panel, /0.45 kWh/);
+});
 
 test('new HOLD presents a signed shortfall and calculation version', async () => {
   const {context, registry} = setup(decision('battery-shadow-evidence-v2', -14.4));

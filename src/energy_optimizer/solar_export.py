@@ -157,7 +157,7 @@ def plan_morning_export(
             blockers.append("calibration_evidence_insufficient")
         return json_safe(result)
 
-    baseline = _trajectory(slots, {}, initial_energy_kwh, floor, config)
+    baseline = simulate_battery(slots, {}, initial_energy_kwh, floor, config)
     result["baseline"] = baseline
     plan: dict[int, float] = {}
     trajectory = baseline
@@ -181,7 +181,9 @@ def plan_morning_export(
             for _ in range(24):
                 energy = (low + high) / 2
                 trial = {**plan, index: energy}
-                projected = _trajectory(slots, trial, initial_energy_kwh, floor, config)
+                projected = simulate_battery(
+                    slots, trial, initial_energy_kwh, floor, config
+                )
                 if _safe(projected, baseline, trial, slots):
                     low = energy
                 else:
@@ -189,8 +191,10 @@ def plan_morning_export(
             if low < 0.001:
                 continue
             trial = {**plan, index: low}
-            projected = _trajectory(slots, trial, initial_energy_kwh, floor, config)
-            value = _value(projected, baseline, slots, config)
+            projected = simulate_battery(
+                slots, trial, initial_energy_kwh, floor, config
+            )
+            value = incremental_value(projected, baseline, slots, config)
             increment = value - last_value
             if increment < config.minimum_margin_aud_per_export_kwh * low:
                 continue
@@ -232,13 +236,14 @@ def plan_morning_export(
     return json_safe(result)
 
 
-def _trajectory(
+def simulate_battery(
     slots: list[ForecastSlot],
     plan: dict[int, float],
     initial: float,
     floor: float,
     config: ExportConfig,
 ) -> dict[str, Any]:
+    """Serve household demand first, then simulate optional AC battery exports."""
     energy = initial
     minimum = initial
     imports = exports = discharged = revenue = import_cost = spill = 0.0
@@ -347,7 +352,16 @@ def _safe(
     )
 
 
-def _value(
+def incremental_wear_aud(
+    projected: dict[str, Any], baseline: dict[str, Any], config: ExportConfig
+) -> float:
+    """Price the change in discharged stored energy, including conversion loss."""
+    return (
+        projected["battery_discharge_kwh"] - baseline["battery_discharge_kwh"]
+    ) * config.degradation_aud_per_battery_kwh
+
+
+def incremental_value(
     projected: dict[str, Any],
     baseline: dict[str, Any],
     slots: list[ForecastSlot],
@@ -357,14 +371,11 @@ def _value(
     terminal_loss = max(
         baseline["terminal_energy_kwh"] - projected["terminal_energy_kwh"], 0
     )
-    wear = (
-        projected["battery_discharge_kwh"] - baseline["battery_discharge_kwh"]
-    ) * config.degradation_aud_per_battery_kwh
     return (
         projected["export_revenue_aud"]
         - baseline["export_revenue_aud"]
         - projected["import_cost_aud"]
         + baseline["import_cost_aud"]
-        - wear
+        - incremental_wear_aud(projected, baseline, config)
         - terminal_loss * config.discharge_efficiency * terminal_price
     )

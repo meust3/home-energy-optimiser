@@ -19,6 +19,7 @@ from energy_optimizer.db.engine import (
 from energy_optimizer.forecast_context import parse_mapping
 from energy_optimizer.home_assistant import HomeAssistantClient, HomeAssistantError
 from energy_optimizer.logging_config import configure_logging
+from energy_optimizer.models import HomeAssistantState
 from energy_optimizer.persistence import ObservationStore
 
 LOGGER = logging.getLogger(__name__)
@@ -95,6 +96,9 @@ def main(
     on_success: Callable[[object], None] | None = None,
     on_failure: Callable[[str], None] | None = None,
     on_context: Callable[[dict], None] | None = None,
+    on_headroom_power: (
+        Callable[[datetime, HomeAssistantState | None], None] | None
+    ) = None,
 ) -> int:
     configure_logging()
     config = load_config()
@@ -134,6 +138,16 @@ def main(
         if config.ev_chart_charger_prefix:
             from energy_optimizer.ev_chart import capture_charger
 
+            # Use the current GET only, before any station history is read.
+            if on_headroom_power is not None:
+                power_key = config.ev_chart_charger_prefix + "_charging_power"
+                try:
+                    on_headroom_power(observation.slot_utc, states.get(power_key))
+                except Exception as exc:
+                    LOGGER.warning(
+                        "Optional solar charger reading unavailable (%s)",
+                        type(exc).__name__,
+                    )
             capture_charger(
                 states,
                 config.ev_chart_charger_prefix,

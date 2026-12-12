@@ -283,6 +283,139 @@ function reserveMarginLabel(candidate, input) {
     : "Stored reserve value (unrecognised calculation)";
 }
 
+function solarHeadroomPanel(decision, review) {
+  const plan = review || decision?.explanation_json?.solar_headroom;
+  if (!plan) return "";
+  const charge = plan.action === "CHARGE_EV";
+  const sell = plan.action === "EXPORT_BATTERY";
+  const adjusted = plan.refill_basis === "adjusted_solar";
+  const amount = charge ? plan.next_ev_ac_kwh : plan.next_export_kwh;
+  const action = charge ? "EV charging" : sell ? "Battery sale to the grid" : "Hold";
+  const title = review && (charge || sell) && amount === 0 ? `Hold · ${action} possible later` : action;
+  const labels = {
+    morning_departure: "Morning departure",
+    direct_solar_preferred: "Direct solar available",
+    negative_feed_in: "Negative feed-in prices during surplus",
+    solar_exceeds_storage_and_load: "Surplus after household use and storage",
+    ev_unplugged: "EV unplugged",
+    ev_only_export_disabled: "EV unplugged · battery sales excluded during EV commissioning",
+    export_limit_unknown: "Site export limit unverified · curtailment and sale values unavailable",
+    ev_need_unverified: "No confirmed EV energy request",
+    vehicle_soc_target: "Using vehicle battery percentage",
+    vehicle_soc_unverified: "Vehicle battery percentage missing or invalid",
+    vehicle_target_reached: "Vehicle has reached the requested charge",
+    vehicle_target_budget_exhausted: "No further EV energy available below the target",
+    vehicle_telemetry_lag_allowance: "Allowed for charging since the last vehicle update",
+    scheduled_departure: "Using the local departure schedule",
+    ev_request_limits_target: "Remaining AC request limits this top-up",
+    power_limits_unknown: "Unverified power limits",
+    no_headroom_above_reserve: "No energy above reserve",
+    insufficient_energy_until_solar: "Stored energy cannot cover the house until solar takes over",
+    sustained_solar_surplus_missing: "No sustained solar surplus in the forecast",
+    household_needs_grid_before_solar: "The house needs grid power before solar takes over",
+    unallocated_ev_demand: "Outstanding EV demand while unplugged",
+    reserve_components_unverified: "Missing or invalid minimum or backup reserve",
+    recharge_target_missed: plan.adjusted_refill_cutoff_utc
+      ? "Neither the standard nor the adjusted refill check passed"
+      : "Refill by 4 pm is unlikely",
+    no_energy_above_linked_reserve: "No energy above reserve",
+    timed_solar_forecast_missing: "Missing solar intervals",
+    current_observation_unverified: "Current five-minute reading unavailable or invalid",
+    forecast_review_expired_or_early: "Review outside the forecast validity window",
+    charging_or_idle_unknown: "Unverified charging state",
+    charger_not_idle: "Charging could not be verified from direct charger readings",
+    station_reading_unverified: "Direct charger power missing, stale or inconsistent",
+    no_paid_morning_export_window: "No paid window without competing solar surplus",
+    export_margin_insufficient: "Sale falls short of the margin after wear and other costs",
+    export_value_below_threshold: "Total net sale value below the minimum",
+    direct_charging_confirmed: "Direct charger readings confirm active charging",
+    plug_state_unverified: "Unconfirmed EV connection",
+    vehicle_timestamp_unverified: "Vehicle update missing or stale",
+    calibration_evidence_insufficient: "Insufficient forecast history for calibration",
+  };
+  const reasons = [...plan.blockers, ...plan.reasons].map(reason => labels[reason] || reason.replaceAll("_", " "));
+  const rows = [["Evaluated", localTime(plan.created_at_utc || decision.created_at_utc)]];
+  if (plan.assumptions?.ev_only) rows.push(["Scope", "EV charging only · no battery sales"]);
+  if (review) {
+    rows.push(["Household forecast issued", localTime(decision.created_at_utc)]);
+    if (plan.next_review_utc) rows.push(["Review due", localTime(plan.next_review_utc)]);
+    if ((charge || sell) && amount != null && plan.next_interval_start_utc) {
+      const target = charge ? "EV (AC)" : "Export";
+      rows.push([`${target} · five minutes from ${localTime(plan.next_interval_start_utc)}`, energy(amount)]);
+    }
+  }
+  if (plan.reserve_stage) {
+    const stages = {
+      ordinary: "Ordinary solar forecast",
+      daily_estimate_unavailable: "Daily estimate unavailable · ordinary floor retained",
+      high_solar: "High solar forecast · sustained surplus through this review unconfirmed",
+      measured_surplus: "High solar forecast · solar exceeded site load for 30 minutes",
+    };
+    rows.push(
+      ["Solcast today", energy(plan.daily_solar_kwh)],
+      ["Scenario floor", `${percent(plan.reserve_percent)} · ${energy(plan.reserve_kwh)}`],
+      ["Reserve basis", stages[plan.reserve_stage] || "Unknown"],
+      ["Linked technical / emergency reserves", `${energy(plan.technical_reserve_kwh)} / ${energy(plan.emergency_reserve_kwh)}`],
+    );
+    if (plan.surplus_first_slot_utc && plan.surplus_last_slot_utc) {
+      rows.push(["Six measured slot starts", `${localTime(plan.surplus_first_slot_utc)} – ${localTime(plan.surplus_last_slot_utc)}`]);
+    }
+  } else if (plan.reserve_kwh != null) {
+    rows.push(["Battery floor", energy(plan.reserve_kwh)]);
+  }
+  if (plan.solar_takeover_utc) rows.push(
+    ["Solar covers the house (P10)", localTime(plan.solar_takeover_utc)],
+    ["Household draw until solar", energy(plan.household_draw_kwh)],
+    ["Stored energy needed at start", energy(plan.morning_required_kwh)],
+    ["Spare before refill and price checks", energy(plan.morning_spare_kwh)],
+    ["Refill deadline", localTime(plan.recharge_deadline_utc)],
+  );
+  if (plan.solar_p50_kwh != null) rows.push(
+    ["Solar to deadline (P50)", energy(plan.solar_p50_kwh)],
+    ["Excess without action", energy(plan.baseline_excess_kwh)],
+    ["Exports at negative prices without action", energy(plan.negative_feed_in_kwh)],
+  );
+  if (plan.ready_by_utc) rows.push(["EV departure", localTime(plan.ready_by_utc)]);
+  if (plan.ev_target_percent != null) {
+    rows.push(["Vehicle charge / target", `${percent(plan.ev_soc_percent)} / ${percent(plan.ev_target_percent)}`]);
+    if (plan.ev_target_budget_ac_kwh != null) rows.push(["EV energy available below target (AC)", energy(plan.ev_target_budget_ac_kwh)]);
+    if (plan.ev_telemetry_allowance_kwh > 0) rows.push(["Charging allowance since vehicle update", energy(plan.ev_telemetry_allowance_kwh)]);
+  }
+  if (plan.adjusted_refill_cutoff_utc) {
+    const share = plan.assumptions.refill_p50_weight;
+    rows.push(
+      [`Refill estimate from ${localTime(plan.refill_adjustment_start_utc)}`, `${percent(100 * (1 - share))} P10 + ${percent(100 * share)} P50`],
+      ["Earlier target for extra energy use", localTime(plan.adjusted_refill_cutoff_utc)],
+    );
+    if (adjusted) rows.push(
+      ["Stored at 4 pm if solar follows P10", energy(plan.p10_terminal_energy_kwh)],
+      ["Stored energy shortfall versus baseline (P10)", energy(plan.p10_terminal_shortfall_kwh)],
+    );
+  }
+  if (plan.ongoing_ac_kwh > 0) rows.push(["Already charging · AC energy allowed for this interval", energy(plan.ongoing_ac_kwh)]);
+  if (plan.ev_shortfall_ac_kwh != null) rows.push(["Remaining EV need after tentative plan", energy(plan.ev_shortfall_ac_kwh)]);
+  if (plan.windows.length) {
+    rows.push([charge ? "Tentative EV total (AC)" : "Tentative battery export", energy(charge ? plan.ev_ac_kwh : plan.battery_export_kwh)]);
+    if (charge) rows.push(["Direct solar (P10)", energy(plan.direct_solar_ac_kwh)], ["From battery (P10)", energy(plan.battery_to_ev_ac_kwh)]);
+    rows.push(["Minimum stored / reserve", `${energy(plan.minimum_energy_kwh)} / ${energy(plan.reserve_kwh)}`],
+      [adjusted ? "Recharge (adjusted estimate)" : "Recharge (P10)", localTime(plan.recharged_at_utc)],
+      ["Avoided curtailment", energy(plan.avoided_curtailment_kwh)],
+      [charge ? "Model value excluding EV energy benefit" : "Net model value after wear", money(plan.net_model_value_aud)]);
+    if (sell && plan.battery_wear_aud != null) {
+      rows.push(["Battery wear included in net value", money(plan.battery_wear_aud)],
+        ["Net sale value with low solar (P10)", money(plan.p10_model_value_aud)]);
+      if (adjusted) rows.push(["Net sale value with adjusted solar", money(plan.adjusted_model_value_aud)]);
+    }
+    for (const window of plan.windows) {
+      rows.push([`Tentative · ${localTime(window.start_utc)} – ${localTime(window.end_utc)}`, energy(window.ac_kwh)]);
+    }
+  }
+  return `<article class="panel solar-headroom"><p class="eyebrow">${review ? "Five-minute solar review" : "Historical morning scenario"}</p>
+    <div class="quality-metric decision-action">${title}</div>
+    <p class="muted">${safeText(reasons.join(" · "))}</p>${definition(rows)}
+    <div class="no-command-banner">Simulation only &mdash; no command issued</div></article>`;
+}
+
 async function loadDecisions() {
   setState("#decisions-state", "Loading immutable shadow decisions and outcomes...");
   try {
@@ -308,6 +441,9 @@ async function loadDecisions() {
         ["Policy", decision.policy_version, `Assumptions ${decision.assumption_set_version}; calculation ${decision.input_snapshot_json?.calculation_version || "legacy"}`],
       ].map(([label, value, detail]) => `<article class="panel"><p class="eyebrow">${safeText(label)}</p><div class="quality-metric decision-action">${safeText(value)}</div><p class="muted">${safeText(detail)}</p>${label === "Current recommendation" ? '<div class="no-command-banner">Shadow only &mdash; no command issued</div>' : ""}</article>`).join("");
       $("#decision-candidates").innerHTML = `<div class="table-wrap"><table><thead><tr><th>Action</th><th>Feasible</th><th>Rank</th><th>Expected gross value</th><th>Battery energy</th><th>Reserve margin</th><th>Blocking reason</th><th>Warnings</th></tr></thead><tbody>${decision.candidates.map(item => `<tr><td>${safeText(item.action)}</td><td class="${item.feasible ? "candidate-feasible" : "candidate-blocked"}">${item.feasible ? "Yes" : "No"}</td><td>${item.candidate_rank ?? "&mdash;"}</td><td>${money(item.gross_incremental_value_aud)}</td><td>${energy(item.battery_energy_delta_kwh)}</td><td>${energy(item.reserve_margin_after_kwh)}${reserveMarginLabel(item, decision.input_snapshot_json).startsWith("Legacy") ? " (legacy clamped available energy)" : item.action === "HOLD" && decision.input_snapshot_json?.calculation_version !== "battery-shadow-evidence-v2" ? " (unrecognised calculation; semantics unavailable)" : ""}</td><td>${safeText((item.blocking_constraints_json || []).join(", ") || item.feasibility_reason)}</td><td>${safeText((item.warning_constraints_json || []).join(", ") || "None")}</td></tr>`).join("")}</tbody></table></div>`;
+      const morning = [decision, ...(history.decisions || [])].find(row => row.explanation_json?.solar_headroom);
+      const review = latest.solar_headroom_review;
+      if (review || morning) $("#decision-current").innerHTML += solarHeadroomPanel(review ? decision : morning, review);
       const input = decision.input_snapshot_json || {}; const solar = input.solar || {}; const calibration = input.calibration || {};
       $("#decision-provenance").innerHTML = [
         ["Linked records", `Observation ${safeText(input.observation_slot_utc)}`, `Forecast ${decision.forecast_run_id}; reserve ${decision.reserve_run_id}`],
@@ -321,6 +457,7 @@ async function loadDecisions() {
     $("#decision-history").innerHTML = history.empty ? '<div class="empty-state">No shadow decision history is available.</div>' : `<div class="table-wrap"><table><thead><tr><th>Boundary</th><th>Selected</th><th>Expected gross value</th><th>Confidence</th><th>Status</th><th>Outcome</th></tr></thead><tbody>${history.decisions.map(item => `<tr><td>${localTime(item.decision_boundary_utc)}</td><td>${safeText(item.selected_action || "None")}</td><td>${money(item.expected_gross_value_aud)}</td><td>${safeText(item.confidence_rating)}</td><td>${safeText(item.status)}</td><td>${item.latest_outcome_scored_at_utc ? `Scored ${localTime(item.latest_outcome_scored_at_utc)}` : "Unscored"}</td></tr>`).join("")}</tbody></table></div>`;
     $("#decision-outcomes").innerHTML = outcomes.empty ? '<div class="empty-state">No decision interval has matured for outcome scoring yet.</div>' : `<div class="table-wrap"><table><thead><tr><th>Scored</th><th>Observed gross value</th><th>Slot coverage</th><th>Price coverage</th><th>Flow coverage</th><th>Decision comparison</th><th>Intervention</th></tr></thead><tbody>${outcomes.outcomes.map(item => `<tr><td>${localTime(item.scored_at_utc)}</td><td>${item.scoring_version === "battery-shadow-outcome-v2" ? money(item.observed_variable_energy_value_aud) : "Legacy estimate (unvalidated)"}</td><td>${percent(item.actual_coverage_percent)}</td><td>${percent(item.actual_price_coverage_percent)}</td><td>${percent(item.actual_energy_coverage_percent)}</td><td>Unavailable</td><td>${item.operator_intervention_possible ? `Possible (${safeText(item.operator_intervention_confidence)})` : "Not detected"}</td></tr>`).join("")}</tbody></table></div><p class="muted">Observed gross variable-energy value uses five-minute samples and requires complete flow and price evidence. It does not establish value versus HOLD. HOLD comparisons, hindsight, regret and simulated reserve safety are unavailable until a counterfactual model is validated. Legacy outcome estimates are retained for audit only.</p>`;
   } catch (error) { if (error.name === "AbortError") return;
+    $(".solar-headroom")?.remove();
     setState("#decisions-state", error.message, "error-state");
   }
 }

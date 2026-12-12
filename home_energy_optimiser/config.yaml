@@ -1,7 +1,7 @@
 name: Home Energy Optimiser
-version: "0.8.15"
+version: "0.8.16"
 slug: home_energy_optimiser
-description: Read-only energy dashboard and five-minute PostgreSQL collector
+description: Read-only energy dashboard, five-minute collector and optional EV charging
 url: https://github.com/meust3/home-energy-optimiser
 arch:
   - amd64
@@ -29,6 +29,9 @@ options:
   balance_tolerance_w: 250
   maximum_plausible_pv_power_w: 20000
   ev_chart_charger_prefix: ""
+  ev_guard_enabled: false
+  ev_guard_notify_service: ""
+  ev_guard_charger_switch: ""
   ev_validation_start: ""
   ev_validation_reference: ""
   goodwe_soc_timestamp_enabled: false
@@ -77,6 +80,15 @@ options:
   shadow_max_discharge_power_w: 0
   shadow_import_limit_w: 0
   shadow_discharge_efficiency: 0.95
+  solar_headroom_enabled: false
+  solar_headroom_ev_only: true
+  solar_headroom_charger_kw: 0
+  ev_target_percent: 0
+  ev_usable_kwh: 0
+  ev_weekday_departure: ""
+  ev_weekend_departure: ""
+  ev_energy_required_entity: ""
+  ev_ready_by_entity: ""
 schema:
   db_host: str
   db_port: port
@@ -92,6 +104,9 @@ schema:
   balance_tolerance_w: float(0.001,)
   maximum_plausible_pv_power_w: float(0.001,)
   ev_chart_charger_prefix: str?
+  ev_guard_enabled: bool
+  ev_guard_notify_service: str
+  ev_guard_charger_switch: str
   ev_validation_start: str?
   ev_validation_reference: str?
   goodwe_soc_timestamp_enabled: bool
@@ -142,3 +157,12 @@ schema:
   shadow_max_discharge_power_w: float(0,)
   shadow_import_limit_w: float(0,)
   shadow_discharge_efficiency: float(0.01,1)
+  solar_headroom_enabled: bool
+  solar_headroom_ev_only: bool
+  solar_headroom_charger_kw: float(0,)
+  ev_target_percent: float(0,100)
+  ev_usable_kwh: float(0,)
+  ev_weekday_departure: str
+  ev_weekend_departure: str
+  ev_energy_required_entity: str
+  ev_ready_by_entity: str

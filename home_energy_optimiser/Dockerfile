@@ -1,14 +1,14 @@
 FROM python:3.12.11-slim-bookworm
 
-ARG BUILD_VERSION=0.8.15
-ARG APP_SOURCE_REF=v0.8.15
+ARG BUILD_VERSION=0.8.16
+ARG APP_SOURCE_REF=v0.8.16
 ARG INCLUDE_AI_SDK=false
 ARG AI_SDK_WHEEL_SHA256=""
 # Optional local release rehearsal: immutable git archive, never household data.
 ARG APP_SOURCE_ARCHIVE_SHA256=""
 
 LABEL io.hass.name="Home Energy Optimiser" \
-      io.hass.description="Read-only Home Assistant energy dashboard and collector" \
+      io.hass.description="Read-only energy dashboard, five-minute collector and optional EV charging" \
       io.hass.type="app" \
       io.hass.version="${BUILD_VERSION}" \
       io.hass.arch="amd64" \

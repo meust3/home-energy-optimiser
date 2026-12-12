@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.16
+
+- Review morning EV charging every five minutes while protecting household demand and targeting a full home battery by 4 pm.
+- An optional EV guard can start and stop the configured charger, with a 7 am Brisbane cutoff and alerts in Home Assistant and on the configured phone. It defaults to off. Battery and export controls remain disabled.
+
 ## 0.8.15
 
 - If a database timeout interrupts a household shadow forecast input, the app retries that read once with a 1.5 second limit. Logs identify the failure stage. The forecast must still be recorded before its first target. The issued forecast, reserve settings and read-only battery behaviour are unchanged.

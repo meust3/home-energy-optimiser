@@ -1,3 +1,3 @@
-"""Read-only home energy data collection and forecasting."""
+"""Home energy monitoring, forecasting and optional EV charging."""
 
-__version__ = "0.8.8"
+__version__ = "0.8.16"

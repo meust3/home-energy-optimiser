@@ -145,6 +145,7 @@ th { position: sticky; top: 0; background: var(--surface); color: var(--muted); 
 .reserve-grid, .quality-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--layout-gap); align-items: stretch; }
 .decision-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--layout-gap); align-items: stretch; }
 .decision-action { font-size: clamp(1.2rem, 3vw, 1.8rem); overflow-wrap: break-word; }
+.solar-headroom { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .no-command-banner { border: 2px solid var(--accent); background: var(--accent-soft); border-radius: .65rem; padding: .7rem; font-weight: 800; margin-top: .8rem; }
 .candidate-feasible { color: var(--battery); font-weight: 700; }
 .candidate-blocked { color: var(--muted); }

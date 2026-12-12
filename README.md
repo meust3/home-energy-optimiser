@@ -1,5 +1,23 @@
 # Home Energy Optimiser
 
+[Morning solar headroom](docs/solar_headroom.md) adds an opt-in shadow
+comparison that defaults to EV charging only. An unplugged car produces
+HOLD in this mode. A vehicle percentage target can bound each top-up using
+fresh car telemetry and a configured weekday or weekend departure. Sales
+can be evaluated separately. At 80 kWh or more
+forecast for the day it models a 10% reserve, falling to 5% after 30 minutes
+of measured solar surplus. The normal floor is 20%. The existing coordinator
+reviews each five-minute morning reading and offers the next complete
+interval. From 9 am, a blend of 10% P10 and 90% P50 may support additional
+pre-departure charging or unplugged battery sales if the home battery is
+projected to refill by 3:30 pm. Sales require positive feed-in prices and
+must cover wear, lost export revenue and the value of any P10 shortfall.
+The overall target remains 4 pm. The [EV session guard](docs/solar_headroom.md#ev-session-supervision)
+can replay delayed feedback, manual intervention and a 7 am Brisbane
+cutoff. The App can also supervise one SEMS charging switch and send
+recovery alerts. Automatic starts default to off. Battery control and
+grid sales remain advisory.
+
 > Last verified operational update (2026-10-17): App **v0.8.4 Running** at the
 > accepted release `72a446cf28abb89217d76030004d6829b1c3007e`, schema
 > `20261008_01`. Publication, update, protected-option verification and two normal

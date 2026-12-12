@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, time
 from math import isfinite
 from typing import Any
@@ -19,7 +19,22 @@ from energy_optimizer.solar_export import (
 from energy_optimizer.timestamps import aware_datetime, json_safe, native_json
 
 
-def replay_solar_export_snapshot(
+@dataclass(frozen=True)
+class SolarInputs:
+    created: datetime
+    before: datetime
+    deadline: datetime
+    config: ExportConfig
+    energy: float | None
+    floor: float | None
+    calibrated: bool
+    slots: list[ForecastSlot]
+    p50: list[float]
+    blockers: list[str]
+    provenance: dict[str, Any]
+
+
+def prepare_solar_inputs(
     snapshot: dict[str, Any],
     *,
     timezone_name: str = "Australia/Brisbane",
@@ -27,7 +42,10 @@ def replay_solar_export_snapshot(
     recharge_deadline: time = time(17, 30),
     load_multiplier: float = 1.2,
     scenario_config: ExportConfig | None = None,
-) -> dict[str, Any]:
+    headroom: bool = False,
+    headroom_review_utc: datetime | None = None,
+    ev_only: bool = False,
+) -> SolarInputs:
     """Consume only forecasts visible at the recorded decision timestamp.
 
     Input contains decision, observation, linked forecast and linked reserve.
@@ -41,6 +59,10 @@ def replay_solar_export_snapshot(
     forecast = snapshot["forecast"]
     reserve = snapshot["reserve"]
     created = _utc(decision["created_at_utc"])
+    if headroom_review_utc is not None:
+        if not headroom or _utc(headroom_review_utc) <= created:
+            raise ValueError("Invalid morning review time")
+        created = _utc(headroom_review_utc)
     local = created.astimezone(ZoneInfo(timezone_name))
     before = datetime.combine(local.date(), export_before, local.tzinfo).astimezone(UTC)
     deadline = datetime.combine(
@@ -66,7 +88,7 @@ def replay_solar_export_snapshot(
     if reserve.get("observation_is_stale") is not False:
         blockers.append("reserve_observation_unverified")
     ev = reserve.get("ev_demand_kwh")
-    if ev is None or ev > 0:
+    if ev is None or (ev > 0 and not headroom):
         blockers.append("ev_required_energy_timing_unknown")
 
     calibration = _mapping(
@@ -97,6 +119,11 @@ def replay_solar_export_snapshot(
         for item in _mapping(decision.get("assumption_snapshot_json")).get("items", [])
     }
     constraints = _mapping(decision.get("constraint_snapshot_json"))
+    if headroom and any(
+        type(assumptions.get(key)) not in (int, float) or not 0 < assumptions[key] <= 1
+        for key in ("charge_efficiency", "discharge_efficiency")
+    ):
+        blockers.append("efficiencies_unverified")
     # Use persisted physical limits; missing stays unknown. An explicit scenario
     # is labelled hypothetical and never opens calibration or runtime gates.
     config = scenario_config or ExportConfig()
@@ -119,20 +146,17 @@ def replay_solar_export_snapshot(
                 assumptions.get("discharge_efficiency") or config.discharge_efficiency
             ),
         )
-    if (
-        min(
-            config.maximum_charge_kw,
-            config.maximum_discharge_kw,
-            config.maximum_export_kw,
-        )
-        <= 0
+    # The linked issue may predate a plug-in. The headroom planner gates
+    # the current vehicle state and forbids all sales in EV-only mode.
+    if min(config.maximum_charge_kw, config.maximum_discharge_kw) <= 0 or (
+        config.maximum_export_kw <= 0 and not (headroom and ev_only is True)
     ):
         blockers.append("power_limits_unknown")
     energy = reserve.get("battery_energy_kwh")
     floor = reserve.get("recommended_reserve_kwh")
     if energy is None or floor is None:
         blockers.append("battery_or_reserve_missing")
-    elif energy <= floor:
+    elif not headroom and energy <= floor:
         blockers.append("no_energy_above_linked_reserve")
 
     solar_summary = _mapping(observation.get("solcast_today_kwh_json"))
@@ -149,6 +173,12 @@ def replay_solar_export_snapshot(
             continue
         expected = _number(point.get("expected_value"))
         upper = _number(point.get("upper_value"))
+        if headroom and (
+            expected is None
+            or expected < 0
+            or (point.get("upper_value") is not None and (upper is None or upper < 0))
+        ):
+            blockers.append("household_forecast_invalid")
         value = (
             None
             if expected is None
@@ -194,6 +224,12 @@ def replay_solar_export_snapshot(
         "export": _prices(observation.get("amber_export_forecast_json")),
     }
     slots = []
+    p50 = []
+    if headroom:
+        series["p50"] = [
+            {**row, "value": p.get("estimate_kw")}
+            for row, p in zip(series["solar"], solar, strict=True)
+        ]
     if created >= before or before > deadline:
         blockers.append("outside_morning_planning_window")
     elif solar:
@@ -202,6 +238,7 @@ def replay_solar_export_snapshot(
             for row in rows:
                 for key in ("start", "end"):
                     boundary = _utc(row[key])
+                    row[key] = boundary
                     if created < boundary < deadline:
                         boundaries.add(boundary)
         ordered = sorted(boundaries)
@@ -213,6 +250,8 @@ def replay_solar_export_snapshot(
                     values = {
                         key: _cover(rows, start, end) for key, rows in series.items()
                     }
+                    if headroom:
+                        p50.append(values["p50"])
                     slots.append(
                         ForecastSlot(
                             start,
@@ -236,6 +275,43 @@ def replay_solar_export_snapshot(
         "load_multiplier": load_multiplier,
         "hypothetical_limits": scenario_config is not None,
     }
+    return SolarInputs(
+        created,
+        before,
+        deadline,
+        config,
+        energy,
+        floor,
+        calibrated,
+        slots,
+        p50,
+        blockers,
+        provenance,
+    )
+
+
+def replay_solar_export_snapshot(
+    snapshot: dict[str, Any],
+    *,
+    timezone_name: str = "Australia/Brisbane",
+    export_before: time = time(12),
+    recharge_deadline: time = time(17, 30),
+    load_multiplier: float = 1.2,
+    scenario_config: ExportConfig | None = None,
+) -> dict[str, Any]:
+    """Evaluate the original export diagnostic with its original EV timing gate."""
+    inputs = prepare_solar_inputs(
+        snapshot,
+        timezone_name=timezone_name,
+        export_before=export_before,
+        recharge_deadline=recharge_deadline,
+        load_multiplier=load_multiplier,
+        scenario_config=scenario_config,
+    )
+    created, before, deadline = inputs.created, inputs.before, inputs.deadline
+    config, energy, floor = inputs.config, inputs.energy, inputs.floor
+    calibrated, slots = inputs.calibrated, inputs.slots
+    blockers, provenance = inputs.blockers, inputs.provenance
     if blockers:
         if not calibrated:
             blockers.append("calibration_evidence_insufficient")
