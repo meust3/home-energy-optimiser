@@ -57,7 +57,7 @@ def _next_block(plan: dict, now: datetime) -> tuple[datetime, datetime] | None:
             and isclose(amount, kw / 12)
             and created <= now <= start
             and start == review_times(created)["next_interval_start_utc"]
-            and 5 <= created.astimezone(LOCAL).hour < 7
+            and 4 <= created.astimezone(LOCAL).hour < 7
             and end <= min(cutoff, ready)
         ):
             return start, end

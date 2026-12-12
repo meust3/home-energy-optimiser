@@ -65,14 +65,26 @@ def packet(*, parent=False):
 
 
 @pytest.mark.parametrize("parent", [True, False])
+@pytest.mark.parametrize(("hour", "weight"), [(4, 0.9), (5, 1.0)])
 def test_fresh_positive_report_reslices_only_unelapsed_time_and_preserves_source(
     parent,
+    monkeypatch,
+    hour,
+    weight,
 ):
+    start = START + timedelta(hours=hour - 5)
+    monkeypatch.setattr("test_solar_headroom.START", start)
+    monkeypatch.setattr(__name__ + ".START", start)
     value, kwargs = packet(parent=parent)
+    if hour == 4 and not parent:
+        # The shifted fixture now has direct solar before 07:00. Use the full
+        # target so a later solar block cannot satisfy the entire small request.
+        value["review"]["observation"]["ev_energy_required_kwh"] = None
     before = deepcopy((value, kwargs))
     plan = replay_headroom(value, **kwargs)
     assert plan["blockers"] == []
     assert plan["confirmed_ev_only"] is True
+    assert plan["assumptions"]["refill_p50_weight"] == weight
     assert plan["action"] == "CHARGE_EV"
     assert plan["next_export_kwh"] == 0
     assert plan["next_ev_ac_kwh"] == pytest.approx(7 / 12)

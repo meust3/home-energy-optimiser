@@ -7,11 +7,13 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from energy_optimizer.charging import LOCAL, Ledger
+from energy_optimizer.charging_shadow import charging_snapshot, evening_protection
 from energy_optimizer.db.forecast_scoring import ScoringDiagnostics
 from energy_optimizer.demand_forecast import forecast_household_demand
 from energy_optimizer.forecast_alignment import (
@@ -92,6 +94,7 @@ class ForecastOperationsConfig:
     solar_headroom_charger_kw: float = 0
     solar_headroom_ev_only: bool = True
     vehicle_target: VehicleChargeTarget | None = None
+    charging_advice_enabled: bool = False
 
     def __post_init__(self) -> None:
         if not 15 <= self.interval_minutes <= 1440:
@@ -156,6 +159,98 @@ class ForecastCoordinator:
         self._active = threading.Lock()
         self._stop_requested: Callable[[], bool] = lambda: False
         self._headroom_source: dict | None = None
+        self._charging_source: tuple[datetime, dict] | None = None
+        self._charging_ledger: Ledger | None = None
+        self._evening_checked: date | None = None
+        self._evening_veto: datetime | None = None
+
+    @property
+    def _charging_enabled(self) -> bool:
+        return (
+            self._headroom_enabled
+            and self.config.charging_advice_enabled
+            and self.config.solar_headroom_ev_only
+            and self.config.timezone == LOCAL.key
+            and not self.shadow_config.allow_non_hold_recommendations
+        )
+
+    def _charging_advice(
+        self, now: datetime, obs: dict, forecast: dict
+    ) -> tuple[dict | None, Ledger | None]:
+        """No control sink. Only a saved parent can advance the simulated budget."""
+        try:
+            return charging_snapshot(
+                observation=obs,
+                forecast=forecast,
+                created_at=now,
+                ledger=self._charging_ledger,
+                vehicle_target=self.config.vehicle_target,
+            )
+        except Exception as exc:
+            LOGGER.warning("Charging comparison unavailable (%s)", type(exc).__name__)
+            return None, self._charging_ledger
+
+    def _protect_morning(self, plan: dict, now: datetime) -> dict:
+        """Carry only a veto through to the station, never a charging suggestion."""
+        ledger = self._charging_ledger
+        if (
+            self._charging_enabled
+            and plan.get("action") == "CHARGE_EV"
+            and (
+                (self._evening_veto is not None and now < self._evening_veto)
+                or (
+                    ledger is not None
+                    and ledger.protect_until_utc is not None
+                    and now < ledger.protect_until_utc
+                )
+            )
+            and 4 <= now.astimezone(LOCAL).hour < 7
+        ):
+            return {**plan, "two_low_solar_days": True}
+        return plan
+
+    def _restore_evening(self, repository, now: datetime) -> None:
+        local = now.astimezone(LOCAL)
+        if not 4 <= local.hour < 7 or self._evening_checked == local.date():
+            return
+        prior = local.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+            seconds=1
+        )
+        try:
+            row = repository.observation_as_of_read_only(prior.astimezone(UTC))
+            self._evening_veto = evening_protection(row, now)
+            self._evening_checked = local.date()
+        except Exception as exc:
+            LOGGER.warning("Evening solar check unavailable (%s)", type(exc).__name__)
+
+    def _review_charging(self, now: datetime) -> None:
+        source = self._charging_source
+        if source is None or not self._charging_enabled:
+            return
+        issued, forecast = source
+        first = issued.replace(minute=issued.minute // 5 * 5, second=0, microsecond=0)
+        if not (
+            first + timedelta(minutes=5) <= now < first + timedelta(minutes=30)
+            and 9 <= now.astimezone(LOCAL).hour < 16
+        ):
+            return
+        try:
+            if not self.health.weather_collection_allowed(now):
+                return
+            repository = self.repository_factory()
+            try:
+                obs = repository.observation_as_of_read_only(now)
+            finally:
+                repository.close()
+            summary, updated = self._charging_advice(now, obs, forecast)
+            if summary is not None:
+                self._charging_ledger = updated
+                LOGGER.info(
+                    "Charging comparison action=%s no_command_issued=true",
+                    summary["action"],
+                )
+        except Exception as exc:
+            LOGGER.warning("Charging review unavailable (%s)", type(exc).__name__)
 
     @property
     def _headroom_enabled(self) -> bool:
@@ -217,6 +312,7 @@ class ForecastCoordinator:
     def _run_guarded_boundary(self, boundary: datetime) -> None:
         # A failed or skipped new forecast must never extend the preceding one.
         self._headroom_source = None
+        self._charging_source = None
         try:
             self.run_boundary(boundary)
         except Exception:
@@ -226,12 +322,21 @@ class ForecastCoordinator:
             LOGGER.error("Forecast boundary failed; details withheld")
 
     def _next_headroom_slot(self, now: datetime) -> datetime | None:
-        """Only schedule interim reviews of a saved morning decision."""
-        if self._headroom_source is None:
+        """Use only the saved parent, never issue a catch-up decision."""
+        if self._headroom_source is None and self._charging_source is None:
             return None
         slot = next_aligned_boundary(
             now, timezone_name=self.config.timezone, alignment_minutes=5
         )
+        if self._charging_source is not None and 9 <= slot.astimezone(LOCAL).hour < 16:
+            issued, _ = self._charging_source
+            first = issued.replace(
+                minute=issued.minute // 5 * 5, second=0, microsecond=0
+            )
+            if self._charging_enabled and first < slot < first + timedelta(minutes=30):
+                return slot
+        if self._headroom_source is None:
+            return None
         issued = self._headroom_source["decision"]["created_at_utc"]
         first = issued.replace(minute=issued.minute // 5 * 5, second=0, microsecond=0)
         if (
@@ -276,7 +381,7 @@ class ForecastCoordinator:
                 and plan.get("next_export_kwh") == 0
                 and self.health.confirmed_ev_input(now) is packet
             ):
-                return plan
+                return self._protect_morning(plan, now)
         except (TypeError, ValueError, KeyError, OverflowError):
             return {}
         return {}
@@ -312,7 +417,10 @@ class ForecastCoordinator:
                 timezone_name=self.config.timezone,
             )
             self.health.record_headroom_review(
-                source["decision"]["id"], now, plan, confirmation_source=packet
+                source["decision"]["id"],
+                now,
+                self._protect_morning(plan, now),
+                confirmation_source=packet,
             )
         except Exception as exc:
             LOGGER.warning("Optional solar review unavailable (%s)", type(exc).__name__)
@@ -376,7 +484,13 @@ class ForecastCoordinator:
             if stop_event.is_set():
                 return
             if review_due is not None and now >= review_due:
-                self._review_headroom(now)
+                if (
+                    self._charging_source is not None
+                    and now.astimezone(LOCAL).hour >= 9
+                ):
+                    self._review_charging(now)
+                else:
+                    self._review_headroom(now)
                 now = self.clock().astimezone(UTC)
                 slot = self._next_headroom_slot(now)
                 review_due = slot + grace if slot else None
@@ -646,6 +760,23 @@ class ForecastCoordinator:
                             vehicle_target=self.config.vehicle_target,
                             timezone_name=self.config.timezone,
                         )
+                    advice = None
+                    if (
+                        self._charging_enabled
+                        and observation_snapshot
+                        and forecast_snapshot
+                    ):
+                        advice, proposed_ledger = self._charging_advice(
+                            started_at, observation_snapshot, forecast_snapshot
+                        )
+                        if advice is not None:
+                            result = replace(
+                                result,
+                                explanation={
+                                    **result.explanation,
+                                    "charging_advice": advice,
+                                },
+                            )
                     if (
                         self.monotonic() - decision_started
                         > self.shadow_config.max_runtime_seconds
@@ -660,6 +791,15 @@ class ForecastCoordinator:
                             self.shadow_config.allow_non_hold_recommendations
                         ),
                     )
+                    if decision_run_id is not None and advice is not None:
+                        self._charging_ledger = proposed_ledger
+                        if 9 <= started_at.astimezone(LOCAL).hour < 16:
+                            self._charging_source = (started_at, forecast_snapshot)
+                        LOGGER.info(
+                            "Charging comparison saved action=%s "
+                            "no_command_issued=true",
+                            advice["action"],
+                        )
                     if hasattr(self.health, "record_shadow_decision"):
                         self.health.record_shadow_decision(
                             timestamp=started_at,
@@ -827,6 +967,8 @@ class ForecastCoordinator:
                         reserve=reserve_snapshot,
                     )
                     source["decision"]["id"] = decision_run_id
+                    if self._charging_enabled:
+                        self._restore_evening(repository, started_at)
                     source["recent_observations"] = recent_observations
                     if charger_reading is not None:
                         source["charger_reading"] = charger_reading
@@ -834,7 +976,9 @@ class ForecastCoordinator:
                     self.health.record_headroom_review(
                         decision_run_id,
                         started_at,
-                        result.explanation["solar_headroom"],
+                        self._protect_morning(
+                            result.explanation["solar_headroom"], started_at
+                        ),
                         confirmation_source=source,
                     )
                 except Exception as exc:

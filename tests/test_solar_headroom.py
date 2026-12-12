@@ -824,6 +824,116 @@ def target_day():
     return value
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ([], 0.9),
+        (["--ev-only"], 1.0),
+        (["--ev-only", "--refill-p50-weight", "0.9"], 0.9),
+        (["--ev-only", "--refill-p50-weight", "0"], 0.0),
+    ],
+)
+def test_replay_cli_uses_the_app_weight_schedule_unless_overridden(
+    tmp_path, monkeypatch, capsys, extra, expected
+):
+    import json
+    import sys
+
+    from energy_optimizer.timestamps import json_safe
+    from tools.replay_solar_headroom import main
+
+    path = tmp_path / "snapshots.json"
+    path.write_text(
+        json.dumps(json_safe({"snapshots": [target_day()]})), encoding="utf8"
+    )
+    args = [
+        "replay_solar_headroom.py",
+        str(path),
+        "--charger-kw",
+        "7",
+        "--ev-target-percent",
+        "100",
+        "--ev-usable-kwh",
+        "80",
+        "--ev-weekday-departure",
+        "07:00",
+        "--ev-weekend-departure",
+        "07:00",
+    ]
+    monkeypatch.setattr(sys, "argv", [*args, *extra])
+    assert main() == 0
+    plan = json.loads(capsys.readouterr().out)["results"][0]
+    assert plan["next_export_kwh"] == 0
+    assert plan["assumptions"]["refill_p50_weight"] == expected
+
+
+@pytest.mark.parametrize(
+    ("minutes_early", "weight"), [(60, 0.90), (30, 0.90), (0, 1.0)]
+)
+@pytest.mark.parametrize("interim", [False, True])
+def test_early_ev_reviews_keep_export_and_standard_replays_unchanged(
+    monkeypatch, minutes_early, weight, interim
+):
+    from energy_optimizer.solar_headroom_replay import (
+        VehicleChargeTarget,
+        headroom_report,
+        replay_headroom,
+    )
+
+    monkeypatch.setattr(__name__ + ".START", START - timedelta(minutes=minutes_early))
+    value = reviewed() if interim else target_day()
+    obs = value.get("review", value)["observation"]
+    obs.update(ev_vehicle_soc_percent=76, ev_ready_by_local=None)
+    target = VehicleChargeTarget(
+        target_percent=100,
+        usable_kwh=80,
+        weekday_departure=time(7),
+        weekend_departure=time(7),
+    )
+    options = dict(charger_kw=7, ev_only=True, vehicle_target=target)
+    result = replay_headroom(value, **options)
+    assert result["blockers"] == []
+    assert result["action"] == "CHARGE_EV"
+    assert result["next_export_kwh"] == 0
+    assert result["assumptions"]["refill_p50_weight"] == weight
+    assert headroom_report([value], **options)["results"][0] == result
+    override = replay_headroom(value, **options, refill_p50_weight=0.5)
+    assert override["assumptions"]["refill_p50_weight"] == 0.5
+    mixed = replay_headroom(value, charger_kw=7, vehicle_target=target)
+    if minutes_early:
+        assert mixed["blockers"] == ["outside_morning_planning_window"]
+        assert replay_headroom(value, charger_kw=7, ev_only=True)["blockers"] == [
+            "outside_morning_planning_window"
+        ]
+    else:
+        assert mixed["assumptions"]["refill_p50_weight"] == 0.90
+    obs.update(ev_plugged_in=False, ev_energy_required_kwh=None)
+    disconnected = replay_headroom(value, **options)
+    assert disconnected["action"] == "HOLD"
+    assert disconnected["next_export_kwh"] == disconnected["next_ev_ac_kwh"] == 0
+
+
+def test_ev_only_target_never_uses_an_anchor_issued_before_four(monkeypatch):
+    from energy_optimizer.solar_headroom_replay import (
+        VehicleChargeTarget,
+        replay_headroom,
+    )
+
+    monkeypatch.setattr(__name__ + ".START", START - timedelta(minutes=65))
+    result = replay_headroom(
+        reviewed(),
+        charger_kw=7,
+        ev_only=True,
+        vehicle_target=VehicleChargeTarget(
+            target_percent=100,
+            usable_kwh=80,
+            weekday_departure=time(7),
+            weekend_departure=time(7),
+        ),
+    )
+    assert result["blockers"] == ["outside_morning_planning_window"]
+
+
 def test_vehicle_target_caps_ac_without_changing_linked_reserve_or_observation():
     from energy_optimizer.solar_headroom_replay import (
         VehicleChargeTarget,

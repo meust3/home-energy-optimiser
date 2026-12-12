@@ -26,10 +26,11 @@ def main() -> int:
     parser.add_argument(
         "--refill-p50-weight",
         type=float,
-        default=DEFAULT_REFILL_P50_WEIGHT,
         help=(
-            "P50 share from 9 am for extra EV or grid sale blocks "
-            f"(0 to 1, default {DEFAULT_REFILL_P50_WEIGHT:g}, 0 disables)"
+            "Override the P50 share for solar from 09:00 (0 to 1, 0 disables "
+            f"the second check). Normally {DEFAULT_REFILL_P50_WEIGHT:g}, rising to "
+            "1 for plugged EV-only reviews from 05:00 until 07:00 with a 100%% "
+            "target and daily 07:00 departure in Brisbane."
         ),
     )
     args = parser.parse_args()
@@ -42,7 +43,7 @@ def main() -> int:
         )
     except ValueError as exc:
         parser.error(str(exc))
-    if not 0 <= args.refill_p50_weight <= 1:
+    if args.refill_p50_weight is not None and not 0 <= args.refill_p50_weight <= 1:
         parser.error("Use a refill P50 weight between 0 and 1")
     if args.output_json and args.input_json.resolve() == args.output_json.resolve():
         parser.error("Use a separate file for the output")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from threading import Event, Thread
 from typing import TYPE_CHECKING
@@ -24,6 +24,11 @@ _ACTIVE = ("starting", "charging", "stopping")
 
 def _utc() -> datetime:
     return datetime.now(UTC)
+
+
+def _station_refresh_window(now: datetime) -> bool:
+    """Refresh idle station evidence one minute before 04:00 Brisbane."""
+    return time(3, 59) <= now.astimezone(LOCAL).time() < time(7)
 
 
 def _targets(data: dict, name: str) -> list[str]:
@@ -158,8 +163,9 @@ class EVConnection:
                 self.checkpoint,
                 clock=self.clock,
                 emit=self._emit,
-                can_renew=lambda now: self.ready
-                and self.site.running_blocker(now, self.plan) is None,
+                can_renew=lambda now: (
+                    self.ready and self.site.running_blocker(now, self.plan) is None
+                ),
             )
         except (ValueError, OSError, TypeError, OverflowError):
             await self._alert("checkpoint_unreadable")
@@ -242,15 +248,17 @@ class EVConnection:
             self.site.update(snapshot.get(entity, {"entity_id": entity}))
         self.changed = None
         self._observe()
-        if self.guard.state.phase == "starting":
-            reason = self.site.pending_blocker(self.clock(), self.plan)
+        state = self.guard.state
+        if state.phase in {"starting", "charging"}:
+            reason = self.site.periodic_blocker(
+                self.clock(),
+                self.plan,
+                until=state.until,
+                pending=state.phase == "starting",
+            )
             if reason:
                 self.guard.safety_stop(reason)
-        elif self.guard.state.phase == "charging":
-            reason = self.site.running_blocker(self.clock(), self.plan)
-            if reason:
-                self.guard.safety_stop(reason)
-            else:
+            elif state.phase == "charging":
                 await self._reassess()
 
     async def _reassess(self) -> None:
@@ -352,7 +360,7 @@ class EVConnection:
     async def _alert(self, reason: str, session_id: str = "") -> None:
         message = (
             "Check the car now. Stop charging locally if needed. "
-            f"Automatic EV charging is suspended ({reason.replace('_',' ')})."
+            f"Automatic EV charging is suspended ({reason.replace('_', ' ')})."
         )
         note = {"title": "EV charging needs attention", "message": message}
         for domain, service, data in (
@@ -501,10 +509,9 @@ class EVGuardHost:
                     )
                 if self._loop.time() < until:
                     continue
-                local = connection.clock().astimezone(LOCAL)
                 if (
                     first_refresh
-                    or (4, 59) <= (local.hour, local.minute) < (7, 0)
+                    or _station_refresh_window(connection.clock())
                     or (connection.guard.state.phase in _ACTIVE)
                 ):
                     await connection.refresh()

@@ -1012,7 +1012,7 @@ def test_app_patch_versions_are_consistent():
     manifest = Path("home_energy_optimiser/config.yaml").read_text(encoding="utf-8")
     dockerfile = Path("home_energy_optimiser/Dockerfile").read_text(encoding="utf-8")
     project = Path("pyproject.toml").read_text(encoding="utf-8")
-    assert APP_VERSION == __version__ == "0.8.17"
+    assert APP_VERSION == __version__ == "0.8.18"
     assert f'version: "{APP_VERSION}"' in manifest
     assert f"ARG BUILD_VERSION={APP_VERSION}" in dockerfile
     assert f"ARG APP_SOURCE_REF=v{APP_VERSION}" in dockerfile

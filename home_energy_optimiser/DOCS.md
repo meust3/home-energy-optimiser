@@ -194,6 +194,19 @@ Check the vehicle and stop locally if necessary. A command from the operator
 relinquishes control for the local day. Check an unresolved session locally
 before clearing it by a manual station action.
 
+The Brisbane EV-only profile targeting 100% by 07:00 starts reviewing at
+04:00. The first possible block starts at 04:05. From 05:00 the second
+refill check uses the central solar forecast for generation after 09:00.
+Earlier reviews use a 90% central and 10% low blend for those intervals.
+The morning household allowance remains based on the low forecast.
+The live check reserves this allowance before a start or renewal.
+
+With the guard on at 7 kW and the discharge planning limit at 8.5 kW,
+the App also records [charging comparisons](../docs/charging_recovery.md).
+These are estimates. Battery purchases, exports, simultaneous charging
+and negative-price starts have no control path. Consecutive low-solar
+days can only tighten the EV reserve.
+
 The [planner and supervision guide](../docs/solar_headroom.md) covers
 reserve, recharge, manual takeover, timestamps and offline replay.
 

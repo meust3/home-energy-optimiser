@@ -1,0 +1,55 @@
+{
+  "exceptional_budget_aud": 3.5,
+  "snapshots": [
+    {
+      "at_utc": "2026-12-11T18:30:00Z",
+      "observed_at_utc": "2026-12-11T18:30:00Z",
+      "issued_at_utc": "2026-12-11T18:30:00Z",
+      "quote_end_utc": "2026-12-11T18:35:00Z",
+      "healthy": true,
+      "battery_kwh": 15,
+      "solar_kw": 0,
+      "site_kw": 1,
+      "import_rate": 0.12,
+      "export_rate": 0.03,
+      "intervals": [],
+      "morning_need": {
+        "observed_at_utc": "2026-12-11T18:30:00Z",
+        "expected_ev_ac_kwh": 3.8,
+        "verified": true
+      },
+      "discretionary": {
+        "ev_ac_kwh": 6,
+        "export_ac_kwh": 0,
+        "home_need_kwh": 2,
+        "reserve_kwh": 8
+      }
+    },
+    {
+      "at_utc": "2026-12-12T05:55:00Z",
+      "observed_at_utc": "2026-12-12T05:55:00Z",
+      "issued_at_utc": "2026-12-12T05:55:00Z",
+      "quote_end_utc": "2026-12-12T06:00:00Z",
+      "healthy": true,
+      "battery_kwh": 26,
+      "solar_kw": 2,
+      "site_kw": 8,
+      "import_rate": 0.12,
+      "export_rate": 0.03,
+      "intervals": [],
+      "vehicle": {
+        "plugged": true,
+        "home": true,
+        "idle": false,
+        "fresh": true,
+        "target_remaining_ac_kwh": 16
+      },
+      "concurrent": {
+        "observed_at_utc": "2026-12-12T05:55:00Z",
+        "ev_kw": 6.6,
+        "max_extra_import_kw": 7.2,
+        "verified": true
+      }
+    }
+  ]
+}

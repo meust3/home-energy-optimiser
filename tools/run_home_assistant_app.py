@@ -141,6 +141,11 @@ def _run(options) -> int:
             reserve_snapshot_enabled=options.reserve_snapshot_enabled,
             solar_headroom_enabled=options.solar_headroom_enabled,
             solar_headroom_ev_only=options.solar_headroom_ev_only,
+            charging_advice_enabled=(
+                options.ev_guard_enabled
+                and options.solar_headroom_charger_kw == 7
+                and options.shadow_max_discharge_power_w == 8500
+            ),
             vehicle_target=options.vehicle_target,
             solar_headroom_charger_kw=options.solar_headroom_charger_kw,
             timezone=options.timezone,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.18
+
+- Start reviews at 4 am for the Brisbane EV-only profile targeting 100% by 7 am. The first eligible block starts at 4:05 am. The guard still defaults to off.
+- From the 5 am review, use the central Solcast forecast after 9 am in the second refill check. Keep the conservative household reserve, the 4 pm refill goal and manual takeover.
+- Recheck the household allowance before starting or extending a session. Two consecutive low-solar days can raise the morning reserve.
+- Compare afternoon recovery and negative prices in advisory mode. No battery settings, exports or additional charger sessions are triggered by these comparisons.
+
 ## 0.8.17
 
 - Keep the EV guard connected through quiet periods and verify its first monitoring cycle before reporting readiness.

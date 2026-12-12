@@ -152,7 +152,7 @@ def headroom_report(
     snapshots: list[dict],
     *,
     charger_kw: float = 0,
-    refill_p50_weight: float = DEFAULT_REFILL_P50_WEIGHT,
+    refill_p50_weight: float | None = None,
     ev_only: bool = False,
     vehicle_target: VehicleChargeTarget | None = None,
 ) -> dict[str, Any]:
@@ -548,7 +548,7 @@ def _confirmed_interval(
 def replay_headroom(
     snapshot: dict[str, Any],
     *,
-    refill_p50_weight: float = DEFAULT_REFILL_P50_WEIGHT,
+    refill_p50_weight: float | None = None,
     charger_kw: float = 0,
     timezone_name: str = "Australia/Brisbane",
     ev_only: bool = False,
@@ -581,9 +581,21 @@ def replay_headroom(
             times = json_safe(review_times(confirmed_at))
             if not created < confirmed_at < review_times(created)["next_review_utc"]:
                 return {**times, **_blocked("ev_continuation_outside_slot")}
+        # Only the Brisbane EV-only target uses the earlier review window.
+        # Mixed scenarios retain their original timing even when plugged in.
+        early_ev = (
+            ev_only is True
+            and timezone_name == "Australia/Brisbane"
+            and vehicle_target is not None
+            and vehicle_target.target_percent == 100
+            and vehicle_target.weekday_departure
+            == vehicle_target.weekend_departure
+            == time(7)
+        )
+        opening_hour = 4 if early_ev else 5
+        zone = ZoneInfo(timezone_name)
         if any(
-            not 5 <= dt.astimezone(ZoneInfo(timezone_name)).hour < 9
-            for dt in (issued, created)
+            not opening_hour <= dt.astimezone(zone).hour < 9 for dt in (issued, created)
         ):
             return {**times, **_blocked("outside_morning_planning_window")}
         if review is not None:
@@ -666,6 +678,16 @@ def replay_headroom(
             result = {**times, **_blocked(*issues)}
         else:
             reserve = snapshot["reserve"]
+            if refill_p50_weight is None:
+                # This affects only the secondary refill test after 09:00.
+                # Keep the low-solar morning cover and all explicit replay weights.
+                refill_p50_weight = (
+                    1.0
+                    if early_ev
+                    and obs.get("ev_plugged_in") is True
+                    and 5 <= created.astimezone(zone).hour < 7
+                    else DEFAULT_REFILL_P50_WEIGHT
+                )
             floor = max(
                 reserve["technical_reserve_kwh"], reserve["emergency_reserve_kwh"]
             )

@@ -54,7 +54,8 @@ class Evidence:
     def start_blocker(self, now, plan):
         return self.blocker
 
-    def pending_blocker(self, now, plan):
+    def periodic_blocker(self, now, plan, *, until, pending):
+        self.periodic_check = (now, until, pending)
         return self.blocker
 
     def running_blocker(self, now, plan):
@@ -193,9 +194,13 @@ def test_final_veto_before_dispatch_then_recheck_after_confirmation(tmp_path):
         bus.command("turn_on", target="switch.unrelated")
         owner.review(offer())
         await owner.drain()
-        bus.now += timedelta(seconds=80)
+        bus.now += timedelta(seconds=30)
+        await owner.refresh()
+        assert owner.site.periodic_check == (bus.now, AT + timedelta(minutes=5), True)
+        bus.now += timedelta(seconds=50)
         bus.sample = Feedback(bus.now, True, True, 6600)
         await owner.refresh()
+        assert owner.site.periodic_check == (bus.now, AT + timedelta(minutes=5), False)
         assert owner.guard.state.phase == "charging"
         owner.site.blocker = "battery_reserve_insufficient"
         await owner.refresh()
@@ -317,6 +322,19 @@ def test_read_only_verifier_cannot_create_a_session(monkeypatch):
     asyncio.run(runtime._verify(OPTIONS, bus))
     assert bus.calls == []
     assert set(bus.handlers) == {"call_service", "state_changed"}
+
+
+@pytest.mark.parametrize(
+    ("minutes_before_seven", "required"),
+    [(182, False), (181, True), (180, True), (1, True), (0, False)],
+)
+def test_station_refresh_starts_one_minute_before_the_first_ev_review(
+    minutes_before_seven, required
+):
+    from energy_optimizer.ev_ha_runtime import _station_refresh_window
+
+    now = AT + timedelta(minutes=5 - minutes_before_seven)
+    assert _station_refresh_window(now) is required
 
 
 def test_live_host_survives_idle_wait_and_releases_socket_on_disconnect(tmp_path):
