@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -37,10 +38,43 @@ from energy_optimizer.shadow_decisioning import (
     evaluate_shadow_decision,
     score_shadow_outcome,
 )
+from energy_optimizer.solar_headroom import recent_power_window
+from energy_optimizer.solar_headroom_replay import (
+    VehicleChargeTarget,
+    headroom_snapshot,
+    replay_headroom,
+    with_solar_headroom,
+)
+from energy_optimizer.timestamps import aware_datetime
 
 LOGGER = logging.getLogger(__name__)
 FORECAST_MODEL_VERSION = CURRENT_FORECAST_MODEL_VERSION
 RESERVE_MODEL_VERSION = "reserve-estimator-v1"
+
+
+def _morning_power_history(
+    repository, created: datetime, timezone_name: str
+) -> list[dict]:
+    """Six completed, indexed slots for the optional advisory comparison only."""
+    start, end = recent_power_window(created)
+    local = created.astimezone(ZoneInfo(timezone_name))
+    if local.hour >= 9 or start < local.replace(
+        hour=5, minute=0, second=0, microsecond=0
+    ):
+        return []
+    return repository.dashboard_observation_rows_read_only(
+        start=start,
+        end=end,
+        columns=(
+            "slot_utc",
+            "observed_at_utc",
+            "telemetry_is_healthy",
+            "reprocessed_at_utc",
+            "pv_power_w",
+            "house_consumption_w",
+        ),
+        limit=7,
+    )
 
 
 @dataclass(frozen=True)
@@ -54,6 +88,10 @@ class ForecastOperationsConfig:
     reserve_snapshot_enabled: bool = True
     timezone: str = "Australia/Brisbane"
     collector_grace_seconds: int = 20
+    solar_headroom_enabled: bool = False
+    solar_headroom_charger_kw: float = 0
+    solar_headroom_ev_only: bool = True
+    vehicle_target: VehicleChargeTarget | None = None
 
     def __post_init__(self) -> None:
         if not 15 <= self.interval_minutes <= 1440:
@@ -117,11 +155,23 @@ class ForecastCoordinator:
         self.weather = weather
         self._active = threading.Lock()
         self._stop_requested: Callable[[], bool] = lambda: False
+        self._headroom_source: dict | None = None
+
+    @property
+    def _headroom_enabled(self) -> bool:
+        return (
+            self.config.enabled
+            and self.config.solar_headroom_enabled
+            and self.config.reserve_snapshot_enabled
+            and self.shadow_config.enabled
+        )
 
     def run(self, stop_event: threading.Event) -> None:
         self._stop_requested = stop_event.is_set
-        if self.ev_validator is not None or (
-            self.weather is not None and self.weather.enabled
+        if (
+            self._headroom_enabled
+            or self.ev_validator is not None
+            or (self.weather is not None and self.weather.enabled)
         ):
             self._run_with_weather(stop_event)
             return
@@ -165,6 +215,8 @@ class ForecastCoordinator:
             LOGGER.error("Forecast recovery audit failed; next boundary will retry")
 
     def _run_guarded_boundary(self, boundary: datetime) -> None:
+        # A failed or skipped new forecast must never extend the preceding one.
+        self._headroom_source = None
         try:
             self.run_boundary(boundary)
         except Exception:
@@ -172,6 +224,98 @@ class ForecastCoordinator:
                 reserve=self.config.reserve_snapshot_enabled
             )
             LOGGER.error("Forecast boundary failed; details withheld")
+
+    def _next_headroom_slot(self, now: datetime) -> datetime | None:
+        """Only schedule interim reviews of a saved morning decision."""
+        if self._headroom_source is None:
+            return None
+        slot = next_aligned_boundary(
+            now, timezone_name=self.config.timezone, alignment_minutes=5
+        )
+        issued = self._headroom_source["decision"]["created_at_utc"]
+        first = issued.replace(minute=issued.minute // 5 * 5, second=0, microsecond=0)
+        if (
+            slot >= first + timedelta(minutes=30)
+            or slot.astimezone(ZoneInfo(self.config.timezone)).hour >= 9
+        ):
+            self._headroom_source = None
+            return None
+        return slot
+
+    def _charger_reading(self, now: datetime) -> dict | None:
+        if not self.collector_config.ev_chart_charger_prefix:
+            return None
+        return self.health.headroom_charger_reading(now)
+
+    def review_confirmed_ev(self, now: datetime, evidence: dict) -> dict:
+        """Recheck an existing collector packet after the guard confirms charging."""
+        if (
+            not self._headroom_enabled
+            or not self.config.solar_headroom_ev_only
+            or not evidence
+        ):
+            return {}
+        try:
+            now = aware_datetime(now).astimezone(UTC)
+            packet = self.health.confirmed_ev_input(now)
+            if packet is None:
+                return {}
+            plan = replay_headroom(
+                json.loads(packet),
+                charger_kw=self.config.solar_headroom_charger_kw,
+                ev_only=True,
+                vehicle_target=self.config.vehicle_target,
+                timezone_name=self.config.timezone,
+                confirmed_ev=evidence,
+                confirmed_at=now,
+            )
+            if (
+                plan.get("action") == "CHARGE_EV"
+                and plan.get("blockers") == []
+                and plan.get("next_ev_ac_kwh", 0) > 0
+                and plan.get("next_export_kwh") == 0
+                and self.health.confirmed_ev_input(now) is packet
+            ):
+                return plan
+        except (TypeError, ValueError, KeyError, OverflowError):
+            return {}
+        return {}
+
+    def _review_headroom(self, now: datetime) -> None:
+        """Use this slot's collector reading without producing another forecast."""
+        source = self._headroom_source
+        if source is None:
+            return
+        try:
+            if not self.health.weather_collection_allowed(now):
+                return
+            repository = self.repository_factory()
+            try:
+                review = {
+                    "created_at_utc": now,
+                    "observation": repository.observation_as_of_read_only(now),
+                    "recent_observations": _morning_power_history(
+                        repository, now, self.config.timezone
+                    ),
+                }
+            finally:
+                repository.close()
+            reading = self._charger_reading(now)
+            if reading is not None:
+                review["charger_reading"] = reading
+            packet = {**source, "review": review}
+            plan = replay_headroom(
+                packet,
+                charger_kw=self.config.solar_headroom_charger_kw,
+                ev_only=self.config.solar_headroom_ev_only,
+                vehicle_target=self.config.vehicle_target,
+                timezone_name=self.config.timezone,
+            )
+            self.health.record_headroom_review(
+                source["decision"]["id"], now, plan, confirmation_source=packet
+            )
+        except Exception as exc:
+            LOGGER.warning("Optional solar review unavailable (%s)", type(exc).__name__)
 
     def _run_with_weather(self, stop_event: threading.Event) -> None:
         """Same worker, independent due times; core forecast work always goes first."""
@@ -197,13 +341,16 @@ class ForecastCoordinator:
         # collector readiness/phase guards still prevent an early provider call.
         validator_due = now if self.ev_validator is not None else None
         weather_due = now if self.weather is not None and self.weather.enabled else None
+        review_due = None
         self.health.configure_forecast_scheduler(
             enabled=self.config.enabled,
             next_run=forecast_due - grace if forecast_due else None,
         )
         while not stop_event.is_set():
             wake = min(
-                d for d in (forecast_due, weather_due, validator_due) if d is not None
+                d
+                for d in (forecast_due, weather_due, validator_due, review_due)
+                if d is not None
             )
             if stop_event.wait(
                 max(0, (wake - self.clock().astimezone(UTC)).total_seconds())
@@ -224,8 +371,17 @@ class ForecastCoordinator:
                 self.health.configure_forecast_scheduler(
                     enabled=True, next_run=forecast_due - grace
                 )
+                slot = self._next_headroom_slot(now)
+                review_due = slot + grace if slot else None
             if stop_event.is_set():
                 return
+            if review_due is not None and now >= review_due:
+                self._review_headroom(now)
+                now = self.clock().astimezone(UTC)
+                slot = self._next_headroom_slot(now)
+                review_due = slot + grace if slot else None
+                if stop_event.is_set():
+                    return
             if weather_due is not None and now >= weather_due:
                 weather_result = {}
                 try:
@@ -473,6 +629,23 @@ class ForecastCoordinator:
                         collector_config=self.collector_config,
                         config=self.shadow_config,
                     )
+                    if self.config.solar_headroom_enabled:
+                        charger_reading = self._charger_reading(started_at)
+                        recent_observations = _morning_power_history(
+                            repository, started_at, self.config.timezone
+                        )
+                        result = with_solar_headroom(
+                            result,
+                            charger_reading=charger_reading,
+                            recent_observations=recent_observations,
+                            observation=observation_snapshot,
+                            forecast=forecast_snapshot,
+                            reserve=reserve_snapshot,
+                            charger_kw=self.config.solar_headroom_charger_kw,
+                            ev_only=self.config.solar_headroom_ev_only,
+                            vehicle_target=self.config.vehicle_target,
+                            timezone_name=self.config.timezone,
+                        )
                     if (
                         self.monotonic() - decision_started
                         > self.shadow_config.max_runtime_seconds
@@ -641,6 +814,33 @@ class ForecastCoordinator:
                         "active"
                     )
             self.health.record_forecast_success(started_at)
+            if (
+                self._headroom_enabled
+                and decision_run_id is not None
+                and "solar_headroom" in result.explanation
+            ):
+                try:
+                    source = headroom_snapshot(
+                        result,
+                        observation=observation_snapshot,
+                        forecast=forecast_snapshot,
+                        reserve=reserve_snapshot,
+                    )
+                    source["decision"]["id"] = decision_run_id
+                    source["recent_observations"] = recent_observations
+                    if charger_reading is not None:
+                        source["charger_reading"] = charger_reading
+                    self._headroom_source = source
+                    self.health.record_headroom_review(
+                        decision_run_id,
+                        started_at,
+                        result.explanation["solar_headroom"],
+                        confirmation_source=source,
+                    )
+                except Exception as exc:
+                    LOGGER.warning(
+                        "Optional solar review unavailable (%s)", type(exc).__name__
+                    )
             return True
         except Exception as exc:
             finished = self.clock().astimezone(UTC)

@@ -515,6 +515,7 @@ class ShadowDecisionResponse(ApiModel):
     available: bool
     message: str | None = None
     decision: dict[str, Any] | None = None
+    solar_headroom_review: dict[str, Any] | None = None
 
 
 class ShadowDecisionListResponse(ApiModel):
@@ -1334,7 +1335,14 @@ class DashboardService:
                     )
                 ),
             )
-        return ShadowDecisionResponse(available=True, decision=detail)
+        review = getattr(self.health, "latest_headroom_review", None)
+        return ShadowDecisionResponse(
+            available=True,
+            decision=detail,
+            solar_headroom_review=(
+                review(int(detail["id"]), now=datetime.now(UTC)) if review else None
+            ),
+        )
 
     def shadow_decisions(self, *, limit: int = 50) -> ShadowDecisionListResponse:
         with self._repository() as repository:

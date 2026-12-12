@@ -4,6 +4,7 @@ import logging
 import os
 import signal
 import threading
+from pathlib import Path
 
 import run_collector
 
@@ -138,6 +139,10 @@ def _run(options) -> int:
             scoring_delay_minutes=options.forecast_scoring_delay_minutes,
             max_runtime_seconds=options.forecast_max_runtime_seconds,
             reserve_snapshot_enabled=options.reserve_snapshot_enabled,
+            solar_headroom_enabled=options.solar_headroom_enabled,
+            solar_headroom_ev_only=options.solar_headroom_ev_only,
+            vehicle_target=options.vehicle_target,
+            solar_headroom_charger_kw=options.solar_headroom_charger_kw,
             timezone=options.timezone,
         ),
         shadow_config=ShadowDecisionConfig(
@@ -169,7 +174,8 @@ def _run(options) -> int:
         name="forecast-coordinator",
         daemon=True,
     )
-    forecast_thread.start()
+    forecast_started = False
+    guard = None
 
     def stop(_signum, _frame) -> None:
         LOGGER.info("Shutdown requested; stopping before the next collection attempt")
@@ -178,19 +184,52 @@ def _run(options) -> int:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
+        if options.ev_guard_enabled:
+            from energy_optimizer.ev_ha_runtime import EVGuardHost
+
+            guard = EVGuardHost(
+                options=options,
+                token=environment["HA_TOKEN"],
+                checkpoint=Path("/data/ev-session/state.json"),
+                confirmed_review=coordinator.review_confirmed_ev,
+            )
+            guard.start()
+            health.set_headroom_consumer(guard.review, guard.charger_reading)
+        elif options.ev_guard_charger_switch and options.ev_guard_notify_service:
+            from energy_optimizer.ev_ha_runtime import verify_disabled_guard
+
+            threading.Thread(
+                target=verify_disabled_guard,
+                args=(options, environment["HA_TOKEN"]),
+                name="ev-readiness",
+                daemon=True,
+            ).start()
+        forecast_thread.start()
+        forecast_started = True
         return run_collector.main(
             stop_event=stop_event,
             on_success=health.record_success,
             on_failure=health.record_failure,
             on_context=health.record_context,
+            on_headroom_power=(
+                health.record_headroom_power
+                if options.solar_headroom_enabled and options.ev_chart_charger_prefix
+                else None
+            ),
         )
     finally:
         stop_event.set()
-        forecast_thread.join(timeout=options.forecast_max_runtime_seconds + 5)
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-        LOGGER.info("Dashboard server stopped cleanly")
+        try:
+            if guard is not None:
+                health.set_headroom_consumer(None)
+                guard.stop()
+        finally:
+            if forecast_started:
+                forecast_thread.join(timeout=options.forecast_max_runtime_seconds + 5)
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+            LOGGER.info("Dashboard server stopped cleanly")
 
 
 if __name__ == "__main__":

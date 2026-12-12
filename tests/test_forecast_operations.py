@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 from alembic import command
 from sqlalchemy import inspect, select
@@ -51,6 +52,90 @@ def test_options_are_disabled_and_conservative_by_default():
     assert options.horizon_hours == 24
     assert options.max_runtime_seconds == 120
     assert options.reserve_snapshot_enabled is True
+
+
+def test_confirmed_ev_rechecks_only_same_slot_packet_without_repository(
+    config, monkeypatch
+):
+    import energy_optimizer.forecast_operations as operations
+    from energy_optimizer.shadow_decisioning import ShadowDecisionConfig
+
+    slot = datetime(2026, 12, 11, 19, 5, tzinfo=UTC)
+    created = slot + timedelta(seconds=20)
+    later = slot + timedelta(minutes=2)
+    health = AppHealth(900)
+    delivered = []
+
+    def repository_not_allowed():
+        raise AssertionError("unexpected repository access")
+
+    coordinator = ForecastCoordinator(
+        repository_factory=repository_not_allowed,
+        collector_config=config,
+        operations_config=ForecastOperationsConfig(
+            enabled=True, solar_headroom_enabled=True, solar_headroom_charger_kw=7
+        ),
+        shadow_config=ShadowDecisionConfig(enabled=True),
+        health=health,
+    )
+    observation = dict(
+        slot_utc=slot,
+        observed_at_utc=slot + timedelta(seconds=4),
+        telemetry_is_healthy=True,
+        ev_charging_active=False,
+    )
+    packet = dict(
+        decision=dict(id=42, created_at_utc=created, reserve_run_id=12),
+        observation=observation,
+        charger_reading={},
+        reserve=dict(id=12),
+    )
+    evidence = {"ev_power_w": 6600}
+
+    def record():
+        health.record_headroom_review(
+            42, created, {"action": "HOLD"}, confirmation_source=packet
+        )
+
+    def replay(source, *, confirmed_at, confirmed_ev, **kwargs):
+        assert confirmed_at == later and confirmed_ev == evidence
+        assert kwargs["ev_only"] and kwargs["charger_kw"] == 7
+        assert (
+            source["observation"]["observed_at_utc"]
+            == observation["observed_at_utc"].isoformat()
+        )
+        assert source["decision"]["reserve_run_id"] == source["reserve"]["id"] == 12
+        assert source["charger_reading"] == {}
+        source["reserve"]["id"] = 999
+        return {
+            "action": "CHARGE_EV",
+            "next_ev_ac_kwh": 7 / 12,
+            "blockers": [],
+            "next_export_kwh": 0,
+        }
+
+    monkeypatch.setattr(operations, "replay_headroom", replay)
+    check = coordinator.review_confirmed_ev
+    assert not check(later, evidence)
+    health.record_success(SimpleNamespace(slot_utc=slot))
+    record()
+    assert not check(later, evidence)  # disabled
+    health.set_headroom_consumer(delivered.append, lambda now: {})
+    record()
+    packet["reserve"]["id"] = 77
+    assert check(later, evidence)["action"] == "CHARGE_EV"
+    assert check(later, evidence)["next_ev_ac_kwh"] == 7 / 12
+    assert packet["reserve"]["id"] == 77
+    assert delivered == [{"action": "HOLD"}]
+    assert not check(slot, evidence)
+    assert not check(slot + timedelta(minutes=5), evidence)
+    assert not check(later, {})
+    monkeypatch.setattr(
+        operations, "replay_headroom", lambda *args, **kw: {"action": "HOLD"}
+    )
+    assert not check(later, evidence)
+    health.set_headroom_consumer(None)
+    assert health.confirmed_ev_input(later) is None
 
 
 def test_scheduler_repository_uses_bounded_postgresql_waits(monkeypatch):

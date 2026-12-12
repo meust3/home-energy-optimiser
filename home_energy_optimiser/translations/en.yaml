@@ -134,3 +134,39 @@ configuration:
   shadow_discharge_efficiency:
     name: Modelled discharge efficiency
     description: Explicit battery-to-grid/load efficiency assumption used only for shadow calculations.
+  ev_guard_enabled:
+    name: Allow automatic morning EV charging
+    description: Allows the guard to start and stop charging on the configured EV charger and send alerts. Disabled by default. Requires EV-only analysis, a 100% vehicle target and a daily 07:00 Brisbane cutoff.
+  ev_guard_notify_service:
+    name: EV phone notification service
+    description: Enter the mobile_app_ service name without the notify. prefix. The guard also posts alerts in Home Assistant.
+  ev_guard_charger_switch:
+    name: EV charger session switch
+    description: Use the switch ending in _start_charging that matches the monitored charger. Leave blank when unused.
+  solar_headroom_enabled:
+    name: Morning solar headroom analysis
+    description: Compare morning use of surplus energy with normal household use. Automatic EV charging requires a separate opt-in.
+  solar_headroom_ev_only:
+    name: Review EV charging only
+    description: Hold when unplugged. Turning this off also models sales with known export limits and is incompatible with automatic EV charging.
+  solar_headroom_charger_kw:
+    name: EV charging power in kW
+    description: Modelled fixed AC draw while charging. Zero blocks EV scenarios.
+  ev_target_percent:
+    name: Vehicle charge target (%)
+    description: Optional target for morning analysis. Set together with vehicle capacity. Zero disables the target.
+  ev_usable_kwh:
+    name: Usable vehicle battery capacity (kWh)
+    description: Modelled capacity of the vehicle battery for percentage targets. Keep zero when the target is disabled.
+  ev_weekday_departure:
+    name: Weekday EV departure
+    description: Optional local HH:MM cutoff for a vehicle target. A dated departure can shorten the window.
+  ev_weekend_departure:
+    name: Weekend EV departure
+    description: Optional local HH:MM cutoff for a vehicle target. A dated departure can shorten the window.
+  ev_energy_required_entity:
+    name: Remaining EV energy
+    description: Optional existing sensor or input_number in AC kWh. Also counted in the household reserve.
+  ev_ready_by_entity:
+    name: EV departure
+    description: Existing sensor or input_datetime with a full local date and time. Without it only direct solar charging is considered.

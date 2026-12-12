@@ -502,6 +502,424 @@ def test_invalid_options_error_never_dumps_options_json(tmp_path):
     assert "db_password" not in str(raised.value)
 
 
+def _guard_options(**changes):
+    return _options(
+        **(
+            dict(
+                ev_guard_enabled=True,
+                ev_guard_notify_service="mobile_app_fixture",
+                ev_chart_charger_prefix="sensor.ev_charger_fixture",
+                ev_guard_charger_switch="switch.ev_charger_fixture_start_charging",
+                ev_vehicle_enabled=True,
+                forecast_operations_enabled=True,
+                shadow_decisioning_enabled=True,
+                shadow_max_discharge_power_w=9999,
+                grid_power_sign="positive_export",
+                battery_power_sign="positive_discharge",
+                sign_convention_confidence="high",
+                sign_convention_supporting_samples=175,
+                solar_headroom_enabled=True,
+                solar_headroom_charger_kw=7,
+                ev_target_percent=100,
+                ev_usable_kwh=60,
+                ev_weekday_departure="07:00",
+                ev_weekend_departure="07:00",
+            )
+            | changes
+        )
+    )
+
+
+def test_ev_guard_defaults_to_off_with_no_charger_or_phone_bound():
+    options = _options()
+    assert options.ev_guard_enabled is False
+    assert options.ev_guard_notify_service == options.ev_guard_charger_switch == ""
+    assert _guard_options().ev_guard_enabled is True
+    assert _guard_options(solar_headroom_charger_kw=6.6).ev_guard_enabled is True
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"ev_guard_notify_service": ""},
+        {"ev_guard_notify_service": "notify.mobile_app_fixture"},
+        {"ev_guard_notify_service": "mobile_app_"},
+        {"ev_guard_notify_service": "mobile_app_fixture/service"},
+        {"ev_guard_charger_switch": ""},
+        {"ev_guard_charger_switch": "switch.ev_charger_other_start_charging"},
+        {"ev_guard_charger_switch": "switch.ev_charger_fixture_plug_and_charge"},
+        {"ev_chart_charger_prefix": ""},
+        {"ev_vehicle_enabled": False},
+        {"solar_headroom_enabled": False},
+        {"solar_headroom_ev_only": False},
+        {"solar_headroom_charger_kw": 0},
+        {"solar_headroom_charger_kw": 7.01},
+        {"ev_target_percent": 80},
+        {"ev_weekday_departure": ""},
+        {"ev_weekend_departure": "07:01"},
+        {"timezone": "UTC"},
+        {"shadow_allow_non_hold_recommendations": True},
+        {"shadow_max_discharge_power_w": 0},
+        {"shadow_max_discharge_power_w": 10000},
+        dict(
+            grid_power_sign="unknown",
+            battery_power_sign="unknown",
+            sign_convention_confidence="unconfirmed",
+            sign_convention_supporting_samples=0,
+        ),
+    ],
+)
+def test_ev_guard_requires_matching_identity_alerts_and_bounded_policy(updates):
+    with pytest.raises(ValueError):
+        _guard_options(**updates)
+
+
+def test_guard_receives_only_new_review_copies_outside_health_lock():
+    health = AppHealth(900)
+    now = datetime(2026, 12, 11, 19, tzinfo=UTC)
+    seen = []
+
+    def consume(plan):
+        assert health._lock.acquire(blocking=False)
+        health._lock.release()
+        seen.append(plan["action"])
+        plan["assumptions"].clear()
+
+    health.set_headroom_consumer(consume)
+    health.record_headroom_review(
+        42, now, {"action": "CHARGE_EV", "assumptions": {"ev_only": True}}
+    )
+    assert health.latest_headroom_review(42, now=now)["assumptions"] == {
+        "ev_only": True
+    }
+    health.record_headroom_review(
+        42, now + timedelta(minutes=5), {"action": "HOLD", "assumptions": {}}
+    )
+    health.set_headroom_consumer(None)
+    health.record_headroom_review(43, now + timedelta(minutes=30), {"action": "HOLD"})
+    assert seen == ["CHARGE_EV", "HOLD"]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_guard_host_only_runs_when_enabled_and_shuts_down_on_failure(
+    monkeypatch, enabled
+):
+    app = _load_app_tool()
+    options = _guard_options() if enabled else _options()
+    events = []
+    current = datetime(2026, 12, 11, 19, tzinfo=UTC)
+    token = object()
+
+    def recheck(now, evidence):
+        return {}
+
+    class Host:
+        def __init__(self, **params):
+            assert params == dict(
+                options=options,
+                token=token,
+                checkpoint=Path("/data/ev-session/state.json"),
+                confirmed_review=recheck,
+            )
+            events.append("init")
+
+        def start(self):
+            events.append("start")
+
+        def review(self, plan):
+            events.append(plan["action"])
+
+        def charger_reading(self, now):
+            events.append("sample")
+            return dict(slot_utc=current, last_reported=now, power=6600, unit="W")
+
+        def stop(self):
+            events.append("stop")
+
+    monkeypatch.setitem(
+        sys.modules, "energy_optimizer.ev_ha_runtime", SimpleNamespace(EVGuardHost=Host)
+    )
+    monkeypatch.setattr(app, "os", SimpleNamespace(environ={}))
+    monkeypatch.setattr(app, "app_ai_environment", lambda: {})
+    monkeypatch.setattr(
+        app,
+        "app_environment",
+        lambda _: {"DATABASE_URL": postgresql_url(options), "HA_TOKEN": token},
+    )
+    monkeypatch.setattr(
+        app,
+        "load_config",
+        lambda **_: SimpleNamespace(
+            ha_url="", ha_token=token, request_timeout_seconds=5
+        ),
+    )
+    monkeypatch.setattr(app, "validate_startup", lambda **_: None)
+    monkeypatch.setattr(app, "build_weather_collector", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        app, "signal", SimpleNamespace(signal=lambda *a: None, SIGTERM=1, SIGINT=2)
+    )
+    worker = SimpleNamespace(
+        join=lambda **_: None, shutdown=lambda: None, server_close=lambda: None
+    )
+    monkeypatch.setattr(
+        app, "start_dashboard_server", lambda *a, **kw: (worker, worker)
+    )
+    monkeypatch.setattr(
+        app,
+        "threading",
+        SimpleNamespace(
+            Event=app.threading.Event,
+            Thread=lambda target, **_: SimpleNamespace(start=target, join=worker.join),
+        ),
+    )
+    health_objects = []
+
+    def coordinator(*, health, **kw):
+        health_objects.append(health)
+
+        def run():
+            old = current - timedelta(hours=1)
+            health.record_headroom_power(current, _guard_power_sample(current, old))
+            sample = health.headroom_charger_reading(current)
+            assert sample["last_reported"] == (current if enabled else old)
+            health.record_headroom_review(1, current, {"action": "HOLD"})
+
+        return SimpleNamespace(run=run, review_confirmed_ev=recheck)
+
+    monkeypatch.setattr(app, "ForecastCoordinator", coordinator)
+
+    def collector(**kw):
+        raise RuntimeError("synthetic exit")
+
+    monkeypatch.setattr(app.run_collector, "main", collector)
+    with pytest.raises(RuntimeError, match="synthetic exit"):
+        app._run(options)
+    health_objects[0].record_headroom_review(2, current, {"action": "CHARGE_EV"})
+    assert (
+        health_objects[0].headroom_charger_reading(current)["last_reported"] < current
+    )
+    assert events == (["init", "start", "sample", "HOLD", "stop"] if enabled else [])
+
+
+def test_guard_confirmation_cache_needs_current_success_and_expires_on_bad_review():
+    health = AppHealth(900)
+    slot = datetime(2026, 12, 11, 19, 5, tzinfo=UTC)
+    created = slot + timedelta(seconds=20)
+    now = slot + timedelta(minutes=1)
+    health.set_headroom_consumer(lambda p: None, lambda at: {})
+
+    def record(**changes):
+        observed = dict(slot_utc=slot, observed_at_utc=slot, telemetry_is_healthy=True)
+        packet = {
+            "decision": {"created_at_utc": slot - timedelta(minutes=5), "id": 42},
+            "review": {
+                "observation": observed | changes,
+                "created_at_utc": created,
+                "charger_reading": {},
+            },
+        }
+        health.record_headroom_review(
+            42, created, {"action": "HOLD"}, confirmation_source=packet
+        )
+
+    record()
+    assert health.confirmed_ev_input(now) is None
+    health.record_success(SimpleNamespace(slot_utc=slot))
+    for change in (
+        {"slot_utc": slot - timedelta(minutes=5)},
+        {"observed_at_utc": created + timedelta(seconds=1)},
+        {"telemetry_is_healthy": False},
+        {"reprocessed_at_utc": slot},
+    ):
+        record()
+        frozen = health.confirmed_ev_input(now)
+        assert json.loads(frozen)["review"]["created_at_utc"] == created.isoformat()
+        assert "review" not in health.latest_headroom_review(42, now=now)
+        record(**change)
+        assert health.confirmed_ev_input(now) is None
+    record()
+    health.record_failure("database")
+    assert health.confirmed_ev_input(now) is None
+
+
+def test_guard_package_defaults_to_off_with_private_checkpoint_directory():
+    package = Path("home_energy_optimiser")
+    manifest = (package / "config.yaml").read_text(encoding="utf-8")
+    labels = (package / "translations/en.yaml").read_text(encoding="utf-8")
+    for field, default, schema in (
+        ("ev_guard_enabled", "false", "bool"),
+        ("ev_guard_notify_service", '""', "str"),
+        ("ev_guard_charger_switch", '""', "str"),
+    ):
+        assert f"  {field}: {default}" in manifest.splitlines()
+        assert f"  {field}: {schema}" in manifest.splitlines()
+        assert f"  {field}:" in labels.splitlines()
+    bootstrap = (package / "run.sh").read_text(encoding="utf-8")
+    assert "install -d -o app -g app -m 0700 /data/ev-session" in bootstrap
+
+
+def test_morning_advisory_defaults_to_ev_only_until_sales_are_verified():
+    from energy_optimizer.forecast_operations import ForecastOperationsConfig
+
+    options = _options(
+        forecast_operations_enabled=True,
+        shadow_decisioning_enabled=True,
+        solar_headroom_enabled=True,
+    )
+    assert options.solar_headroom_ev_only is True
+    assert ForecastOperationsConfig().solar_headroom_ev_only is True
+    assert _options(solar_headroom_ev_only=False).solar_headroom_ev_only is False
+    manifest = Path("home_energy_optimiser/config.yaml").read_text(encoding="utf-8")
+    assert "solar_headroom_ev_only: true" in manifest
+    assert "solar_headroom_ev_only: bool" in manifest
+
+
+def test_vehicle_target_is_explicit_and_separate_from_home_reserve():
+    from datetime import time
+
+    assert _options().vehicle_target is None
+    target = _options(
+        ev_target_percent=80,
+        ev_usable_kwh=80.0,
+        ev_weekday_departure="07:00",
+        ev_weekend_departure="08:00",
+    ).vehicle_target
+    assert target.target_percent == 80
+    assert target.usable_kwh == 80.0
+    assert target.weekday_departure == time(7)
+    assert target.weekend_departure == time(8)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"ev_target_percent": 80},
+        {"ev_usable_kwh": 80.0},
+        {"ev_weekday_departure": "07:00"},
+        {"ev_target_percent": 110, "ev_usable_kwh": 80.0},
+        {
+            "ev_target_percent": 80,
+            "ev_usable_kwh": 80.0,
+            "ev_weekend_departure": "25:00",
+        },
+    ],
+)
+def test_invalid_vehicle_target_settings_cannot_fall_back_to_unlimited_request(updates):
+    with pytest.raises(ValueError):
+        _options(**updates)
+
+
+def _guard_power_sample(slot, reported):
+    from energy_optimizer.models import HomeAssistantState
+
+    return HomeAssistantState(
+        entity_id="sensor.ev_charger_fixture_charging_power",
+        state="6.6",
+        attributes={"unit_of_measurement": "kW"},
+        last_updated=slot,
+        last_changed=slot,
+        last_reported=reported,
+    )
+
+
+def test_guard_uses_same_power_and_new_report_only_for_current_collection():
+    health = AppHealth(900)
+    slot = datetime(2026, 12, 11, 19, tzinfo=UTC)
+    now = slot + timedelta(seconds=20)
+    old = slot - timedelta(hours=1)
+    latest = now - timedelta(minutes=2)
+    calls = []
+
+    def provider(when):
+        assert health._lock.acquire(blocking=False)
+        health._lock.release()
+        calls.append(when)
+        return dict(
+            slot_utc=slot, last_reported=latest, power=6600, unit="W", extra="omit"
+        )
+
+    health.set_headroom_consumer(lambda plan: None, provider)
+    assert health.headroom_charger_reading(now) == {}
+    assert not calls
+    health.record_headroom_power(slot, _guard_power_sample(slot, old))
+    assert health.headroom_charger_reading(now) == dict(
+        slot_utc=slot, last_reported=latest, power=6.6, unit="kW"
+    )
+    assert health.headroom_charger_reading(slot + timedelta(minutes=5)) == {}
+    assert calls == [now]
+    health.set_headroom_consumer(None)
+    assert health.headroom_charger_reading(now)["last_reported"] == old
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"power": 0},
+        {"power": True},
+        {"power": 6600.001},
+        {"power": float("nan")},
+        {"power": "6600"},
+        {"unit": "Wh"},
+        {"slot_utc": "2026-12-11T18:55:00+00:00"},
+        {"last_reported": "2026-12-11T18:58:19+00:00"},
+        {"last_reported": "2026-12-11T19:00:21+00:00"},
+        {"last_reported": "2026-12-11T19:00:18"},
+        {"last_reported": None},
+    ],
+)
+def test_guard_rejects_conflicts_instead_of_falling_back_to_collector(bad):
+    health = AppHealth(900)
+    slot = datetime(2026, 12, 11, 19, tzinfo=UTC)
+    now = slot + timedelta(seconds=20)
+    health.record_headroom_power(
+        slot, _guard_power_sample(slot, slot - timedelta(hours=1))
+    )
+    sample = dict(slot_utc=slot, last_reported=now, power=6600, unit="W") | bad
+    health.set_headroom_consumer(lambda plan: None, lambda when: sample)
+    assert health.headroom_charger_reading(now) == {}
+
+
+def test_guard_rejects_missing_or_older_feedback_even_if_collector_is_current():
+    health = AppHealth(900)
+    now = datetime(2026, 12, 11, 19, tzinfo=UTC)
+    health.record_headroom_power(now, _guard_power_sample(now, now))
+    stale = dict(
+        slot_utc=now, last_reported=now - timedelta(seconds=1), power=6600, unit="W"
+    )
+
+    def missing(when):
+        raise RuntimeError("feedback unavailable")
+
+    for provider in (lambda when: {}, lambda when: stale, missing):
+        health.set_headroom_consumer(lambda plan: None, provider)
+        assert health.headroom_charger_reading(now) == {}
+
+
+def test_charger_evidence_is_private_and_scoped_to_one_collector_slot():
+    from energy_optimizer.models import HomeAssistantState
+
+    health = AppHealth(max_observation_age_seconds=900)
+    slot = datetime(2026, 12, 11, 19, tzinfo=UTC)
+    now = slot + timedelta(seconds=20)
+    before = health.response(now=now)
+    state = HomeAssistantState(
+        entity_id="sensor.example_charging_power",
+        state="6.6",
+        attributes={"unit_of_measurement": "kW", "unrelated": "private"},
+        last_updated=slot - timedelta(minutes=2),
+        last_changed=slot - timedelta(minutes=2),
+        last_reported=slot,
+    )
+    health.record_headroom_power(slot, state)
+    assert health.headroom_charger_reading(now) == dict(
+        slot_utc=slot, last_reported=slot, power=6.6, unit="kW"
+    )
+    assert health.response(now=now) == before
+    assert health.headroom_charger_reading(slot + timedelta(minutes=5)) == {}
+    health.record_headroom_power(slot, None)
+    assert health.headroom_charger_reading(now) == {}
+
+
 def test_health_response_contains_no_secrets_and_uses_age_threshold():
     health = AppHealth(max_observation_age_seconds=900)
     success = datetime(2026, 8, 10, 1, tzinfo=UTC)
@@ -589,14 +1007,24 @@ def test_app_manifest_uses_least_privilege_and_watchdog():
 
 
 def test_app_patch_versions_are_consistent():
+    from energy_optimizer import __version__
+
     manifest = Path("home_energy_optimiser/config.yaml").read_text(encoding="utf-8")
     dockerfile = Path("home_energy_optimiser/Dockerfile").read_text(encoding="utf-8")
     project = Path("pyproject.toml").read_text(encoding="utf-8")
-    assert APP_VERSION == "0.8.15"
-    assert 'version: "0.8.15"' in manifest
-    assert "ARG BUILD_VERSION=0.8.15" in dockerfile
-    assert "ARG APP_SOURCE_REF=v0.8.15" in dockerfile
-    assert 'version = "0.8.15"' in project
+    assert APP_VERSION == __version__ == "0.8.16"
+    assert f'version: "{APP_VERSION}"' in manifest
+    assert f"ARG BUILD_VERSION={APP_VERSION}" in dockerfile
+    assert f"ARG APP_SOURCE_REF=v{APP_VERSION}" in dockerfile
+    assert f'version = "{APP_VERSION}"' in project
+    workflow = Path(".github/workflows/release-validation.yml").read_text(
+        encoding="utf-8"
+    )
+    assert f"--build-arg BUILD_VERSION={APP_VERSION}" in workflow
+    assert set(re.findall(r"home-energy-release:([\d.]+)", workflow)) == {APP_VERSION}
+    constraints = Path("requirements-runtime.txt").read_text(encoding="utf-8")
+    assert '"websockets>=15,<17"' in project
+    assert "websockets==15.0.1" in constraints.splitlines()
 
 
 def test_app_launcher_execs_existing_collector_without_restart_loop():

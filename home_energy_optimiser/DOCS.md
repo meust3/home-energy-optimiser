@@ -168,12 +168,34 @@ revision `20260814_01`. Version 0.6.0 is the released successor and requires an
 explicit upgrade to `20260905_01`; startup never runs migrations or historical
 repair automatically.
 
-## Read-only safety boundary
+## Morning EV guard
 
-The App makes GET-only Home Assistant Core API requests. It makes no Home
-Assistant service calls, inverter commands, charger commands, Modbus writes, or
-automated trading decisions. Dashboard recommendations and reserve information
-are advisory only.
+The dashboard and battery recommendations remain read-only. The optional EV
+guard uses the Core WebSocket through Supervisor. The only service targets
+are the configured SEMS charging switch, persistent notifications and the
+configured mobile notification service. No inverter, export or Modbus writes
+are available.
+
+Leave `ev_guard_enabled` false for commissioning. Set
+`ev_guard_charger_switch` to the monitored station's matching
+`_start_charging` switch and `ev_guard_notify_service` to the owner's
+`mobile_app_…` service name. With both set, startup checks identity,
+service registration, subscriptions and station reports once without calling
+services. Check the App log for the EV wiring result. Empty values skip this
+check. Keep private entity names in App options.
+
+Enabling the guard requires EV-only solar headroom, forecast and reserve
+operations, vehicle telemetry, validated power limits, a 100% vehicle target
+and 07:00 daily departure in Brisbane. Confirm the station is manually
+controllable and no other controller owns it. During an owned session
+the guard can send a stop without waiting for a telemetry update. If the App,
+Home Assistant or SEMS fails, a stop and both alerts may be undeliverable.
+Check the vehicle and stop locally if necessary. A command from the operator
+relinquishes control for the local day. Check an unresolved session locally
+before clearing it by a manual station action.
+
+The [planner and supervision guide](../docs/solar_headroom.md) covers
+reserve, recharge, manual takeover, timestamps and offline replay.
 
 ## PostgreSQL requirements
 

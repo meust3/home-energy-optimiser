@@ -1,8 +1,9 @@
 # Home Energy Optimiser
 
 The App collects energy observations every five minutes and displays them in a
-read-only Home Assistant dashboard. It stores history in PostgreSQL and issues
-no hardware commands.
+read-only Home Assistant dashboard. It stores history in PostgreSQL.
+An optional [EV guard](DOCS.md#morning-ev-guard) can start and stop one
+charger. It is off by default. Battery commands remain disabled.
 
 ## Completed v0.8.9 dashboard update
 
