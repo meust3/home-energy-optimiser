@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.20
+
+- Add an opt-in connection check from the running App to the AI Control Panel. The standard image uses two authenticated GET requests over mutual TLS and shows the last result in Home Assistant Ingress.
+- Require a protected production bundle for discovery. Model processing and paid calls are disabled in this mode.
+
 ## 0.8.19
 
 - Use weather, recent household demand, tracked presence and cooling context for scheduled verified-preferred forecasts. Retain the former household profile as the shadow comparison.

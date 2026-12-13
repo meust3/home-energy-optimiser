@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TypeVar
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 T = TypeVar("T")
 
@@ -37,6 +38,37 @@ class AIUnavailable(RuntimeError):
         super().__init__(self.reason.value)
 
 
+def discovery_origin(value: str) -> SplitResult:
+    """Accept only a bare HTTPS origin for the direct App discovery transport."""
+    if (
+        not value.startswith("https://")
+        or len(value) > 2048
+        or any(char.isspace() or ord(char) <= 32 or ord(char) == 127 for char in value)
+        or any(char in value for char in ("\\", "?", "#", "%"))
+    ):
+        raise ValueError("Invalid Energy AI configuration")
+    url = urlsplit(value)
+    if (
+        not url.hostname
+        or url.username is not None
+        or url.password is not None
+        or url.path not in {"", "/"}
+        or url.netloc.endswith(":")
+        or url.port == 0
+    ):
+        raise ValueError("Invalid Energy AI configuration")
+    host = url.hostname
+    if ":" in host:
+        host = f"[{host}]"
+    elif not re.fullmatch(r"[a-z0-9.-]+", host):
+        raise ValueError("Invalid Energy AI configuration")
+    if url.port is not None:
+        host += f":{url.port}"
+    if url.netloc.lower() != host:
+        raise ValueError("Invalid Energy AI configuration")
+    return url
+
+
 @dataclass(frozen=True)
 class AISettings:
     """Energy runtime configuration, separate from project Codex credentials."""
@@ -52,9 +84,10 @@ class AISettings:
     cert_file: Path | None = field(default=None, repr=False)
     cert_key_file: Path | None = field(default=None, repr=False)
     status_file: Path | None = field(default=None, repr=False)
+    discovery_only: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.enabled) is not bool:
+        if type(self.enabled) is not bool or type(self.discovery_only) is not bool:
             raise ValueError("Invalid Energy AI configuration")
         if self.environment not in {"development", "test", "production"}:
             raise ValueError("Invalid Energy AI configuration")
@@ -81,6 +114,18 @@ class AISettings:
                 raise ValueError("Invalid Energy AI configuration") from None
         if bool(self.cert_file) != bool(self.cert_key_file):
             raise ValueError("Invalid Energy AI configuration")
+        if self.discovery_only and (
+            self.environment != "production"
+            or not self.base_url
+            or not self.key_file
+            or self.key_file.name != "runtime-production.key"
+            or not self.ca_file
+            or not self.cert_file
+            or not self.cert_key_file
+        ):
+            raise ValueError("Invalid Energy AI configuration")
+        if self.discovery_only:
+            discovery_origin(self.base_url)
         for value in (
             self.connect_timeout_seconds,
             self.read_timeout_seconds,
@@ -101,7 +146,8 @@ class AISettings:
     def from_environment(cls, env: Mapping[str, str] | None = None) -> AISettings:
         source = os.environ if env is None else env
         enabled = source.get("ENERGY_AI_ENABLED", "false").strip().lower()
-        if enabled not in {"true", "false"}:
+        discovery_only = source.get("ENERGY_AI_DISCOVERY_ONLY", "false")
+        if enabled not in {"true", "false"} or discovery_only not in {"true", "false"}:
             raise ValueError("Invalid Energy AI configuration")
         try:
 
@@ -111,6 +157,7 @@ class AISettings:
 
             return cls(
                 enabled=enabled == "true",
+                discovery_only=discovery_only == "true",
                 connect_timeout_seconds=float(
                     source.get("ENERGY_AI_CONNECT_TIMEOUT_SECONDS", "2")
                 ),
@@ -196,10 +243,14 @@ def local_status(env: Mapping[str, str] | None = None) -> dict[str, object]:
         "paid_calls_enabled": False,
         "hardware_commands_enabled": False,
     }
+    if settings and settings.enabled and settings.discovery_only:
+        result["connection_mode"] = "read_only"
     if settings and settings.status_file:
         from energy_optimizer.ai_panel import read_status
 
         result["last_explicit_check"] = read_status(settings)
+        if settings.discovery_only:
+            return result
         snapshot = (
             read_status(settings, diagnostic=True) or result["last_explicit_check"]
         )

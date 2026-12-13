@@ -1,5 +1,37 @@
 # Shared AI infrastructure
 
+## Read-only discovery in the Home Assistant App
+
+Use this mode to verify that the **Home Energy** backend can authenticate to the AI Control Panel. It works in the standard App build without the optional SDK. It cannot run a model, approve a paid call or issue a hardware command. Only a deliberate discovery command contacts the Panel. Startup, data collection, dashboards and local status checks do not initiate discovery.
+
+### Configuration for an authorised installation
+
+The App remains disconnected without its protected bundle. Use an authorised private App provisioning channel for `/data/ai-control-panel/`. Keep the directory owned by root:10001 with mode 0750. Provide the Energy production files `runtime-production.key`, `client.crt`, `client.key`, `ca.crt` and `connection.json` as regular files owned by root:10001 with mode 0440. Keep credential material out of source, images, logs, shared directories, Supervisor options and browser fields. Preserve existing Home Assistant protections. The App validates these permissions and requires regular credential and configuration files. Install the bundle before starting the App. Restart through Supervisor after updating the bundle so Ingress reflects the new settings.
+
+Use this exact shape for `connection.json`, replacing the example host with the approved HTTPS origin covered by the Panel's server certificate.
+
+```json
+{"enabled": true, "discovery_only": true, "base_url": "https://panel.example.invalid:8789"}
+```
+
+Here `enabled` makes the connection available. The boolean `discovery_only` explicitly selects the restricted transport. A two-field enabled bundle selects the older SDK workflow, so do not remove just the third field to disable discovery. No wheel, development key, CA signing key, proxy or optional model dependency is needed for the restricted mode.
+
+### Check and interpret the result
+
+From the App runtime, as UID/GID 10001, on a separately approved installation run
+
+```sh
+python -m tools.ai_diagnostic --app-runtime --discover
+```
+
+The existing Energy adapter uses an isolated HTTPS reader and its total timeout. It sends only `GET /v1/integration/health` and then `GET /v1/integration/capabilities` with mutual TLS. It validates the **home-energy** application backend production grant before the second request. Version 1 must contain only `health:read` and `capabilities:read` and no features. Both results must identify the same principal. Additional processing permissions, cloud fallback, a pause, invalid evidence or TLS errors prevent readiness. A caller cannot select another route or submit model input. The decision command is disabled.
+
+A successful explicit check exits 0. Look for `transport_authenticated=true`, `permission=false`, `policy_enabled=false` and `failure=null`. A null SDK version on the receipt is expected because this path uses no SDK. A failed check exits 2. The authenticated Ingress route `/api/v1/ai/status` shows `connection_mode=read_only` and the last explicit check. The top-level transport state remains unverified on an offline read. Always check the time on the historical receipt. It cannot prove that the service is still online. A different configuration mode cannot reuse that success.
+
+For rollback, disable the entire connection in the protected bundle and restart the App through Supervisor. Restore the previous App image and options through the approved update process if needed. Verify disabled status in Ingress after restart. Preserve forecasts, schedules, database configuration and device settings. No database migration is required.
+
+The older SDK instructions and evidence below apply to their original workflows.
+
 ## Current reconciliation: 31 October 2026
 
 Local source reconciliation retains v0.8.5 packaging and pins the optional Python

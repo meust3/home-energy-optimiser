@@ -36,7 +36,11 @@ def main() -> int:
     if args.app_runtime:
         from energy_optimizer.ai_app import app_ai_environment
 
-        env.update(app_ai_environment())
+        app_env = app_ai_environment()
+        if app_env.get("ENERGY_AI_DISCOVERY_ONLY") == "true":
+            env = app_env
+        else:
+            env.update(app_env)
     if args.config:
         if not args.config.is_file():
             print('{"configuration": "unavailable"}')
@@ -56,6 +60,9 @@ def main() -> int:
     except ValueError:
         print('{"configuration": "invalid"}')
         return 2
+    if args.decide and settings.discovery_only:
+        print('{"failure": "policy_denied"}')
+        return 2
     from energy_optimizer.ai_panel import manual_check
 
     try:
@@ -63,7 +70,10 @@ def main() -> int:
     except OSError:
         print('{"diagnostic_evidence": "write_failed"}')
         return 2
-    print(report.model_dump_json(indent=2, exclude={"configuration_hash"}))
+    excluded = {"configuration_hash"}
+    if settings.discovery_only:
+        excluded.add("principal")
+    print(report.model_dump_json(indent=2, exclude=excluded))
     return 0 if report.failure is None else 2
 
 
