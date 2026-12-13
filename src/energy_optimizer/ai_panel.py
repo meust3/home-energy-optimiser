@@ -80,6 +80,23 @@ class Health(WireModel):
     database: Literal["reachable"]
 
 
+def read_only_health(raw: dict[str, Any]) -> Health:
+    health = Health.model_validate(raw)
+    UUID(health.principal)
+    grant = raw["grant"]
+    if health.grant.environment != "production":
+        raise AIUnavailable(AIFailure.AUTHENTICATION)
+    if (
+        type(grant.get("version")) is not int
+        or grant["version"] != 1
+        or set(grant) - {"caller", "environment", "version", "scopes", "features"}
+        or grant.get("features", []) != []
+        or sorted(health.grant.scopes) != ["capabilities:read", "health:read"]
+    ):
+        raise AIUnavailable(AIFailure.POLICY_DENIED)
+    return health
+
+
 class Capability(WireModel):
     profile: str
     implemented: bool
@@ -146,6 +163,8 @@ def configuration_hash(settings: AISettings) -> str:
             str(settings.cert_key_file),
         ]
     )
+    if settings.discovery_only:
+        value += ":read_only"
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -183,7 +202,10 @@ def read_status(
             or report.checked_at.tzinfo is None
         ):
             return None
-        result = report.model_dump(mode="json", exclude={"configuration_hash"})
+        excluded = {"configuration_hash"}
+        if settings.discovery_only:
+            excluded.add("principal")
+        result = report.model_dump(mode="json", exclude=excluded)
         result["historical_snapshot"] = True
         return result
     except (OSError, ValueError):
@@ -274,6 +296,9 @@ class EnergyPanelAdapter:
         *,
         required_sdk_version: str | None = None,
     ) -> T:
+        if self.settings.discovery_only:
+            raise AIUnavailable(AIFailure.POLICY_DENIED)
+
         async def operation(_settings: AISettings) -> T:
             import panel_client
             from panel_client import AuthenticationError, PanelError, PolicyError
@@ -312,6 +337,17 @@ class EnergyPanelAdapter:
     ) -> DiagnosticReport:
         health = Health.model_validate(await client.health())
         catalogue = Catalogue.model_validate(await client.capabilities())
+        return self._discovery_report(
+            health, catalogue, require_review_task, review_suite
+        )
+
+    def _discovery_report(
+        self,
+        health: Health,
+        catalogue: Catalogue,
+        require_review_task: bool = False,
+        review_suite: Literal["pilot", "holdout"] = "pilot",
+    ) -> DiagnosticReport:
         if (
             health.principal != catalogue.principal
             or health.grant.environment != self.settings.environment
@@ -350,8 +386,12 @@ class EnergyPanelAdapter:
             checked_at=datetime.now(UTC),
             configuration_hash=configuration_hash(self.settings),
             environment=self.settings.environment,
-            sdk_version=__import__("panel_client").__version__,
-            principal=UUID(health.principal),
+            sdk_version=(
+                None
+                if self.settings.discovery_only
+                else __import__("panel_client").__version__
+            ),
+            principal=None if self.settings.discovery_only else UUID(health.principal),
             transport_authenticated=True,
             permission=local.authorised
             and local.implemented
@@ -363,7 +403,50 @@ class EnergyPanelAdapter:
         )
 
     async def discover(self) -> DiagnosticReport:
-        return await self._execute(self._discover_with_client)
+        if not self.settings.discovery_only:
+            return await self._execute(self._discover_with_client)
+
+        from energy_optimizer.ai_discovery import read_discovery
+
+        async def operation(settings: AISettings) -> DiagnosticReport:
+            raw_health, raw_catalogue = await read_discovery(settings)
+            try:
+                health = read_only_health(raw_health)
+                catalogue = Catalogue.model_validate(raw_catalogue)
+                report = self._discovery_report(health, catalogue)
+            except ValueError:
+                raise AIUnavailable(AIFailure.INVALID_RESPONSE) from None
+
+            tool_pairs = [
+                (tool.get("id"), tool.get("scope")) for tool in catalogue.tools
+            ]
+            expected_pairs = (
+                ("integration-health", "health:read"),
+                ("integration-capabilities", "capabilities:read"),
+            )
+            if (
+                catalogue.paused
+                or any(
+                    cap.authorised or cap.policy_enabled
+                    for cap in catalogue.capabilities
+                )
+                or any(
+                    task.get("authorised") is not False
+                    or task.get("cloud_fallback", False) is not False
+                    for task in catalogue.tasks
+                )
+                or len(tool_pairs) != len(expected_pairs)
+                or any(tool_pairs.count(pair) != 1 for pair in expected_pairs)
+                or any(
+                    tool.get("side_effect") != "read_only"
+                    or tool.get("authorised", False) is not False
+                    for tool in catalogue.tools
+                )
+            ):
+                raise AIUnavailable(AIFailure.POLICY_DENIED)
+            return report
+
+        return await self.boundary.run_manual(operation)
 
     async def review_jev_evaluation_case(
         self,
