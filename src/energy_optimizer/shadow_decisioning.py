@@ -16,6 +16,10 @@ from math import isfinite
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from energy_optimizer.forecast_calibration import (
+    CURRENT_FORECAST_MODEL_VERSION,
+    PROFILE_VERSION,
+)
 from energy_optimizer.timestamps import aware_datetime, native_json
 
 POLICY_VERSION = "battery-shadow-policy-v1"
@@ -1354,7 +1358,8 @@ def _partial_demand_compatibility(
     if (
         reserve.get("model_version") != "reserve-estimator-v1"
         or identity.get("forecast_type") != "baseline_household_load"
-        or identity.get("model_version") != "household-demand-hierarchy-v1-cohort-v1"
+        or identity.get("model_version")
+        not in (PROFILE_VERSION, CURRENT_FORECAST_MODEL_VERSION)
         or identity.get("alignment_version") != "full_5m_v1"
         or identity.get("training_policy")
         not in {"legacy_all_eligible", "verified_preferred", "verified_only"}

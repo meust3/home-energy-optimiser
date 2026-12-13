@@ -1,5 +1,5 @@
 name: Home Energy Optimiser
-version: "0.8.18"
+version: "0.8.19"
 slug: home_energy_optimiser
 description: Read-only energy dashboard, five-minute collector and optional EV charging
 url: https://github.com/meust3/home-energy-optimiser

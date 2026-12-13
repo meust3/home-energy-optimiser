@@ -63,7 +63,7 @@ def _gate(**overrides) -> CalibrationGate:
     values = {
         "identity": {
             "forecast_type": "baseline_household_load",
-            "model_version": "household-demand-hierarchy-v1-cohort-v1",
+            "model_version": "weather-occupancy-v1",
             "alignment_version": "full_5m_v1",
             "training_policy": "verified_preferred",
         },
@@ -128,7 +128,7 @@ def _forecast(*, run_id: int = 1) -> dict:
     return {
         "id": run_id,
         "forecast_type": "baseline_household_load",
-        "model_version": "household-demand-hierarchy-v1-cohort-v1",
+        "model_version": "weather-occupancy-v1",
         "horizon_end_utc": BOUNDARY + timedelta(minutes=90),
         "metadata_json": {
             "alignment_version": "full_5m_v1",
@@ -716,7 +716,7 @@ def _persist_dependencies(repository) -> tuple[int, int]:
             source="scheduled_forecast_operations",
             horizon_start_utc=BOUNDARY,
             horizon_end_utc=BOUNDARY + timedelta(hours=1),
-            model_version="household-demand-hierarchy-v1-cohort-v1",
+            model_version="weather-occupancy-v1",
             metadata={
                 "alignment_version": "full_5m_v1",
                 "training_policy": "verified_preferred",
@@ -922,7 +922,7 @@ def test_v060_postgresql_populated_migration_round_trip():
             )
         targets, truncated = repository.forecast_rollup_candidate_targets_read_only(
             forecast_type="baseline_household_load",
-            model_version="household-demand-hierarchy-v1-cohort-v1",
+            model_version="weather-occupancy-v1",
             alignment_version="full_5m_v1",
             training_policy="verified_preferred",
             after=BOUNDARY - timedelta(minutes=5),
@@ -1143,7 +1143,7 @@ def test_forecast_card_selects_latest_identity_not_best_performance(tmp_path):
                 source="scheduled_forecast_operations",
                 horizon_start_utc=start,
                 horizon_end_utc=start + timedelta(hours=24),
-                model_version="household-demand-hierarchy-v1-cohort-v1",
+                model_version="weather-occupancy-v1",
                 metadata={
                     "alignment_version": "full_5m_v1",
                     "training_policy": "verified_preferred",

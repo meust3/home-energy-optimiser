@@ -18,7 +18,10 @@ from energy_optimizer.arbitrage.capture import (
 from energy_optimizer.arbitrage.decision_types import digest
 from energy_optimizer.db.engine import DatabaseQueryCanceledError
 from energy_optimizer.db.models import ArbitrageCapture, ArbitrageCommitWitness
-from energy_optimizer.forecast_calibration import CURRENT_FORECAST_MODEL_VERSION
+from energy_optimizer.forecast_calibration import (
+    CURRENT_FORECAST_MODEL_VERSION,
+    PROFILE_VERSION,
+)
 
 MODEL = "household-combined-eased-v1"
 KIND = "household_shadow"
@@ -70,12 +73,14 @@ def select_offset(issue, fresh, delayed):
 _POINTS = text("""
     WITH points AS MATERIALIZED (
         SELECT p.id, r.id AS run_id, p.period_start_utc AS slot, r.created_at_utc,
-               p.expected_value
+               COALESCE(CAST(p.metadata_json->>'profile_w' AS double precision),
+                        p.expected_value) AS expected_value
         FROM forecast_runs r JOIN forecast_points p ON p.forecast_run_id=r.id
         WHERE r.created_at_utc BETWEEN :earliest AND :issue
           AND r.source='scheduled_forecast_operations'
           AND r.forecast_type='baseline_household_load'
-          AND r.model_version=:model
+          AND (r.model_version=:model OR
+               (:model=:primary AND r.model_version=:profile))
           AND r.metadata_json->>'training_policy'='verified_preferred'
           AND r.metadata_json->>'alignment_version'='full_5m_v1'
           AND p.period_start_utc>=r.created_at_utc
@@ -172,7 +177,14 @@ def _input_rows(repository, params):
 
 def read_inputs(repository, issue, model):
     lo = issue - timedelta(minutes=110)
-    params = dict(issue=issue, lo=lo, earliest=lo - timedelta(hours=3), model=model)
+    params = dict(
+        issue=issue,
+        lo=lo,
+        earliest=lo - timedelta(hours=3),
+        model=model,
+        primary=CURRENT_FORECAST_MODEL_VERSION,
+        profile=PROFILE_VERSION,
+    )
     published, delayed, fresh = {}, {}, {}
     points, observation_rows, capture_rows = _input_rows(repository, params)
     for row in points:
@@ -267,7 +279,13 @@ def record(repository, run, run_id, clock):
 
 
 def read_pair(repository, run_id):
-    key = digest(dict(origin=f"{MODEL}/{run_id}", kind=KIND, version=CAPTURE_VERSION))
+    return _read(repository, run_id, PROFILE_VERSION) or _read(
+        repository, run_id, MODEL
+    )
+
+
+def _read(repository, run_id, model):
+    key = digest(dict(origin=f"{model}/{run_id}", kind=KIND, version=CAPTURE_VERSION))
     with repository.transaction() as session:
         row = session.execute(
             select(ArbitrageCapture.body, ArbitrageCommitWitness.confirmed_at_utc)
@@ -281,7 +299,7 @@ def read_pair(repository, run_id):
         return None
     body = decode_capture_body(row[0])
     if (
-        body["model"] != MODEL
+        body["model"] != model
         or body["run_id"] != run_id
         or row[1] >= datetime.fromisoformat(body["first"])
     ):

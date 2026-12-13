@@ -23,6 +23,7 @@ from energy_optimizer.forecast_alignment import (
 from energy_optimizer.forecast_calibration import (
     CURRENT_FORECAST_MODEL_VERSION,
     HORIZON_NAMES,
+    PROFILE_VERSION,
     CalibrationIdentity,
     calculate_forecast_calibration_from_rollups,
 )
@@ -595,7 +596,10 @@ class ForecastCoordinator:
             if attempt_id is None:
                 return False
             phase = "build_forecast"
-            forecast_run = self._build_forecast(repository, started_at)
+            from energy_optimizer.climate_shadow import issue_forecast
+
+            profile = self._build_forecast(repository, started_at)
+            forecast_run = issue_forecast(profile, self.household_shadow_repository)
             phase = "save_forecast"
             forecast_run_id = repository.save_forecast_run(forecast_run)
             forecast_point_count = len(forecast_run.points)
@@ -700,6 +704,14 @@ class ForecastCoordinator:
                     now=started_at,
                     source="history",
                     as_of=started_at,
+                    scheduled_w=(
+                        {
+                            p.period_start_utc: p.expected_value
+                            for p in forecast_run.points
+                        }
+                        if forecast_run.model_version == FORECAST_MODEL_VERSION
+                        else None
+                    ),
                 )
                 estimate.operational_context["linked_forecast_reconciliation"] = (
                     build_reserve_forecast_reconciliation(estimate, forecast_run)
@@ -877,13 +889,15 @@ class ForecastCoordinator:
                 },
             )
             if self.household_shadow_repository is not None:
-                from energy_optimizer.household_shadow import record
+                from energy_optimizer.climate_shadow import record_profile
 
                 shadow_repository = None
                 try:
                     self._check_deadline(started_monotonic)
                     shadow_repository = self.household_shadow_repository()
-                    record(shadow_repository, forecast_run, forecast_run_id, self.clock)
+                    record_profile(
+                        shadow_repository, forecast_run, forecast_run_id, self.clock
+                    )
                 except Exception as exc:
                     LOGGER.warning(
                         "Household shadow unavailable (%s)", type(exc).__name__
@@ -1083,7 +1097,7 @@ class ForecastCoordinator:
             source="scheduled_forecast_operations",
             horizon_start_utc=local_start.astimezone(UTC),
             horizon_end_utc=local_end.astimezone(UTC),
-            model_version=FORECAST_MODEL_VERSION,
+            model_version=PROFILE_VERSION,
             metadata={
                 "run_kind": "genuine_out_of_sample",
                 "alignment_version": FULL_FIVE_MINUTE_ALIGNMENT,

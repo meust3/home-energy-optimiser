@@ -134,6 +134,7 @@ def estimate_battery_reserve(
     current_observation: EnergyObservation | dict[str, Any] | None = None,
     source: Literal["live", "history"] = "history",
     as_of: datetime | None = None,
+    scheduled_w: dict[datetime, float] | None = None,
 ) -> ReserveEstimate:
     """Estimate reserve from explicit current state plus read-only load history."""
     if source == "live" and as_of is not None:
@@ -221,6 +222,7 @@ def estimate_battery_reserve(
             safety_floor_kwh=safety_floor,
             expected_ev_kwh=expected_ev,
             config=config,
+            scheduled_w=scheduled_w,
             prior_mape=prior_mape,
             planning_horizon_end=planning_horizon_end,
         )
@@ -233,7 +235,12 @@ def estimate_battery_reserve(
         effective_boundary = None
         forecast_end = planning_horizon_end
     demand = _forecast_demand(
-        history_rows, current, forecast_end, config, prior_mape=prior_mape
+        history_rows,
+        current,
+        forecast_end,
+        config,
+        scheduled_w=scheduled_w,
+        prior_mape=prior_mape,
     )
     health = _health_summary(observation)
     availability_component, opportunity_component, overall_component = _confidence(
@@ -261,6 +268,7 @@ def estimate_battery_reserve(
             current,
             opportunity.expected_end_local,
             config,
+            scheduled_w=scheduled_w,
             prior_mape=prior_mape,
         )
         future_demand = _forecast_demand(
@@ -268,6 +276,7 @@ def estimate_battery_reserve(
             opportunity.expected_end_local,
             next_after_active.expected_start_local,
             config,
+            scheduled_w=scheduled_w,
             prior_mape=prior_mape,
         )
         active_analysis = _active_opportunity_analysis(
@@ -300,6 +309,7 @@ def estimate_battery_reserve(
                 safety_floor_kwh=safety_floor,
                 expected_ev_kwh=expected_ev,
                 config=config,
+                scheduled_w=scheduled_w,
                 prior_mape=prior_mape,
                 planning_horizon_end=planning_horizon_end,
             )
@@ -318,6 +328,7 @@ def estimate_battery_reserve(
                 current,
                 forecast_end,
                 config,
+                scheduled_w=scheduled_w,
                 prior_mape=prior_mape,
             )
             uncertainty = demand.expected_energy_kwh * uncertainty_ratio
@@ -734,6 +745,7 @@ def _forecast_demand(
     config: CollectorConfig,
     *,
     prior_mape: float | None,
+    scheduled_w: dict[datetime, float] | None = None,
 ) -> DemandForecast:
     return forecast_household_demand(
         rows,
@@ -761,6 +773,7 @@ def _forecast_demand(
         weak_tier_share_ceiling=config.demand_weak_tier_share_ceiling,
         prior_forecast_mape=prior_mape,
         training_policy=config.demand_training_policy,
+        scheduled_w=scheduled_w,
     )
 
 
@@ -775,6 +788,7 @@ def _evaluate_upcoming_opportunities(
     expected_ev_kwh: float,
     config: CollectorConfig,
     prior_mape: float | None,
+    scheduled_w: dict[datetime, float] | None = None,
     planning_horizon_end: datetime | None = None,
 ) -> tuple[ReplenishmentOpportunity | None, list[ActiveOpportunityAnalysis], float]:
     horizon_end = planning_horizon_end or evaluation_time + timedelta(
@@ -797,6 +811,7 @@ def _evaluate_upcoming_opportunities(
             cursor,
             candidate.expected_start_local,
             config,
+            scheduled_w=scheduled_w,
             prior_mape=prior_mape,
         )
         if projected is not None:
@@ -808,6 +823,7 @@ def _evaluate_upcoming_opportunities(
             candidate.expected_start_local,
             min(candidate.expected_end_local, horizon_end),
             config,
+            scheduled_w=scheduled_w,
             prior_mape=prior_mape,
         )
         future_demand = _forecast_demand(
@@ -815,6 +831,7 @@ def _evaluate_upcoming_opportunities(
             min(candidate.expected_end_local, horizon_end),
             future_end,
             config,
+            scheduled_w=scheduled_w,
             prior_mape=prior_mape,
         )
         conservative_uncertainty = (

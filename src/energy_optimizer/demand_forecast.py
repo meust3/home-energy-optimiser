@@ -145,6 +145,7 @@ def forecast_household_demand(
     weak_tier_share_ceiling: float = 0.50,
     prior_forecast_mape: float | None = None,
     training_policy: TrainingPolicy = "legacy_all_eligible",
+    scheduled_w: dict[datetime, float] | None = None,
 ) -> DemandForecast:
     """Forecast each five-minute slot using the strongest available tier."""
     if start_local.tzinfo is None or end_local.tzinfo is None:
@@ -234,6 +235,9 @@ def forecast_household_demand(
                 max((local - item.local).total_seconds() / 86400, 0.0)
                 for item in selected
             )
+        if scheduled_w and current_utc in scheduled_w:
+            power = scheduled_w[current_utc] / 1000
+            description = "Scheduled weather and occupancy forecast. " + description
         hours = max((segment_end - segment_start).total_seconds() / 3600, 0.0)
         energy = power * hours
         total_energy += energy
