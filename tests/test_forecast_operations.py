@@ -299,15 +299,14 @@ def test_climate_primary_with_previous_profile_shadow_and_clean_fallback(
         monkeypatch.setattr(climate, "prepare", broken)
         clock[0] += timedelta(minutes=30)
         assert coordinator.run_boundary(boundary + timedelta(minutes=30))
-        assert (
-            "Climate forecast unavailable" in caplog.text
-            and "sensitive-data" not in caplog.text
-        )
+        assert "sensitive-data" not in caplog.text
         assert (
             CaptureRepository(repo).latest("household_shadow")["body"]["run_id"]
             != old["run_id"]
         )
         fallback = CaptureRepository(repo).latest("household_shadow")["body"]
+        assert fallback["decision"]["fallback"] == ["context_unavailable"]
+        assert "sensitive-data" not in str(fallback)
         assert all(b == v for _, b, v in fallback["points"])
         assert len(repo.forecast_run_summaries_read_only()) == 2
     finally:

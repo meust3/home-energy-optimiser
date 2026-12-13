@@ -27,7 +27,7 @@ def samples():
                     "health_eligible": True,
                     "source": "scheduled_forecast_operations",
                     "forecast_type": "baseline_household_load",
-                    "model_version": "household-demand-hierarchy-v1-cohort-v1",
+                    "model_version": "weather-occupancy-v1",
                     "run_metadata_json": {
                         "alignment_version": "full_5m_v1",
                         "training_policy": "verified_preferred",

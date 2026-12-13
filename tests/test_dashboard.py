@@ -837,7 +837,7 @@ def test_live_card_reads_elapsed_observations_without_scoring_or_rewriting(
             source="scheduled_forecast_operations",
             horizon_start_utc=start,
             horizon_end_utc=start + timedelta(minutes=20),
-            model_version="household-demand-hierarchy-v1-cohort-v1",
+            model_version="weather-occupancy-v1",
             metadata={
                 "alignment_version": "full_5m_v1",
                 "training_policy": "verified_preferred",
