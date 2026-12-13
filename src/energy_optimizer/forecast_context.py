@@ -12,6 +12,7 @@ from energy_optimizer.models import HomeAssistantState
 from energy_optimizer.timestamps import aware_datetime, json_safe
 
 PARSER_VERSION = "forecast-context-v1"
+HOME_ZONE = "zone.home"
 MAX_MAPPING_BYTES = 16384
 MAX_SNAPSHOT_BYTES = 65536
 MAX_STORED_SNAPSHOT_BYTES = 262144
@@ -157,6 +158,7 @@ class ContextMapping(ContextModel):
         return tuple(
             sorted(
                 {s.entity_id for s in self.sources}
+                | {HOME_ZONE}
                 | ({self.weather_cache.entity_id} if self.weather_cache else set())
             )
         )
@@ -196,6 +198,8 @@ class WeatherSnapshot(ContextModel):
 
 
 class ContextBatch(ContextModel):
+    tracked_home: bool | None = None
+    presence_reported: datetime | None = None
     slot_utc: datetime
     received_at_utc: datetime
     mapping_version: str
@@ -589,7 +593,21 @@ def collect_context(
         status: sum(r.availability == status for r in readings)
         for status in ("valid", "invalid", "missing")
     }
+    zone = states.get(HOME_ZONE)
+    home, reported = None, None
+    if (
+        zone
+        and not zone.attributes.get("restored")
+        and zone.state.isascii()
+        and zone.state.isdecimal()
+        and len(zone.state) <= 3
+    ):
+        stamp = timestamp(zone.last_reported or zone.last_updated)
+        if stamp and timedelta() <= receipt - stamp <= timedelta(hours=2):
+            home, reported = int(zone.state) > 0, stamp
     return ContextBatch(
+        tracked_home=home,
+        presence_reported=reported,
         slot_utc=slot,
         received_at_utc=receipt,
         mapping_version=mapping.version,

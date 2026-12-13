@@ -34,7 +34,8 @@ BASELINE_REFERENCE = {
     "actual_energy_kwh": 27.8,
 }
 CURRENT_FORECAST_TYPE = "baseline_household_load"
-CURRENT_FORECAST_MODEL_VERSION = "household-demand-hierarchy-v1-cohort-v1"
+PROFILE_VERSION = "household-demand-hierarchy-v1-cohort-v1"
+CURRENT_FORECAST_MODEL_VERSION = "weather-occupancy-v1"
 CURRENT_TRAINING_POLICY = "verified_preferred"
 
 

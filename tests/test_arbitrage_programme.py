@@ -124,7 +124,8 @@ def test_household_shadow_input_visibility(capture_db, healthy_states, config, n
             ForecastPoint(
                 period_start_utc=slot,
                 period_end_utc=slot + timedelta(minutes=5),
-                expected_value=1100,
+                expected_value=1650,
+                metadata={"profile_w": 1100, "combined_w": 1400},
                 unit="W",
             )
         ],

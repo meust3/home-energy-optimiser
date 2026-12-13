@@ -14,6 +14,12 @@ from energy_optimizer.arbitrage.decision_types import (
     digest,
     timestamp,
 )
+from energy_optimizer.forecast_calibration import (
+    CURRENT_FORECAST_MODEL_VERSION,
+)
+from energy_optimizer.forecast_calibration import (
+    PROFILE_VERSION as DEMAND_PROFILE_VERSION,
+)
 
 PROFILE_VERSION = "conditional-research-profile-v2"
 PRICE_RAW = "strict_raw_v1"
@@ -154,7 +160,8 @@ def linked_reserve(
     require(
         r["model_version"] == "reserve-estimator-v1"
         and body.get("forecast_type") == "baseline_household_load"
-        and body.get("model") == "household-demand-hierarchy-v1-cohort-v1",
+        and body.get("model")
+        in (DEMAND_PROFILE_VERSION, CURRENT_FORECAST_MODEL_VERSION),
         "linked_reserve_model_or_target_incompatible",
     )
     require(

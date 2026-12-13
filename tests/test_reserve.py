@@ -1308,3 +1308,28 @@ def test_brisbane_local_slot_matching():
         hours=10
     )
     assert result.slot_decisions[0].tier == "tier1_exact"
+
+
+def test_scheduled_reserve_uses_promoted_curve_without_double_counting(
+    healthy_states, config, now
+):
+    obs = _stored_observation(healthy_states, config, now)
+    current = now + timedelta(seconds=15)
+    history = _History(obs, [])
+    original = estimate_battery_reserve(history, config, now=current)
+    first = now.replace(second=0, microsecond=0) + timedelta(minutes=5 - now.minute % 5)
+    curve = {first + timedelta(minutes=i * 5): 2370.0 for i in range(288)}
+    revised = estimate_battery_reserve(history, config, now=current, scheduled_w=curve)
+    slots = revised.demand_forecast.slot_decisions
+    assert len(slots) > 1
+    assert slots[0] == original.demand_forecast.slot_decisions[0]
+    assert all(
+        p.estimated_power_kw == 2.37 for p in slots[1:] if p.period_start_local in curve
+    )
+    assert (
+        abs(
+            sum(p.expected_energy_kwh for p in slots)
+            - revised.expected_house_demand_kwh
+        )
+        < 0.001
+    )

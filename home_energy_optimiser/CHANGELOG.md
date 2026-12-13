@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.19
+
+- Use weather, recent household demand, tracked presence and cooling context for scheduled verified-preferred forecasts. Retain the former household profile as the shadow comparison.
+- Apply the same issued curve to shared reserve intervals. Preserve the original profile for calculating recent errors and keep calibration separate by model version.
+- Use the existing bulk state read and hourly cache. No new provider calls, device controls, schedules or schema changes.
+
 ## 0.8.18
 
 - Start reviews at 4 am for the Brisbane EV-only profile targeting 100% by 7 am. The first eligible block starts at 4:05 am. The guard still defaults to off.

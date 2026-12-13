@@ -250,6 +250,70 @@ def test_optional_capture_after_operation_commit_and_failure_isolation(
         repository.close()
 
 
+def test_climate_primary_with_previous_profile_shadow_and_clean_fallback(
+    tmp_path, config, monkeypatch, caplog
+):
+    from energy_optimizer import household_shadow
+    from energy_optimizer.arbitrage.capture import CaptureRepository
+
+    factory = _repository_factory(tmp_path / "compare.db")
+    # Only the production PostgreSQL evidence reader is unavailable in SQLite.
+    from energy_optimizer import climate_shadow as climate
+
+    monkeypatch.setattr(household_shadow, "read_inputs", lambda *args: ({}, {}))
+    monkeypatch.setattr(
+        climate, "prepare", lambda *args: climate.Inputs(home=True, temperature=32)
+    )
+    at = datetime(2026, 12, 12, 1, 30, 10, tzinfo=UTC)
+    clock = [at]
+    coordinator = ForecastCoordinator(
+        repository_factory=factory,
+        household_shadow_repository=factory,
+        collector_config=config.model_copy(
+            update={"demand_training_policy": "verified_preferred"}
+        ),
+        operations_config=ForecastOperationsConfig(
+            enabled=True, reserve_snapshot_enabled=False
+        ),
+        health=AppHealth(900),
+        clock=lambda: clock[0],
+    )
+    boundary = at.replace(second=0)
+    assert coordinator.run_boundary(boundary)
+    repo = factory()
+    try:
+        old = CaptureRepository(repo).latest("household_shadow")["body"]
+        assert len(old["points"]) == 288
+        run = repo.forecast_run(old["run_id"])
+        assert run["model_version"] == "weather-occupancy-v1"
+        assert old["model"] == "household-demand-hierarchy-v1-cohort-v1"
+        assert old["points"][0][1] > old["points"][0][2]
+        assert old["points"][130][1] == old["points"][130][2]
+        assert repo.household_shadow_read_only(old["run_id"]) == old
+        assert run["points"][0]["expected_value"] == old["points"][0][1]
+        assert run["points"][0]["metadata_json"]["profile_w"] == old["points"][0][2]
+
+        def broken(*args, **kwargs):
+            raise ValueError("sensitive-data")
+
+        monkeypatch.setattr(climate, "prepare", broken)
+        clock[0] += timedelta(minutes=30)
+        assert coordinator.run_boundary(boundary + timedelta(minutes=30))
+        assert (
+            "Climate forecast unavailable" in caplog.text
+            and "sensitive-data" not in caplog.text
+        )
+        assert (
+            CaptureRepository(repo).latest("household_shadow")["body"]["run_id"]
+            != old["run_id"]
+        )
+        fallback = CaptureRepository(repo).latest("household_shadow")["body"]
+        assert all(b == v for _, b, v in fallback["points"])
+        assert len(repo.forecast_run_summaries_read_only()) == 2
+    finally:
+        repo.close()
+
+
 def test_durable_lock_records_overlapping_boundary_as_skipped(config):
     values = {}
 

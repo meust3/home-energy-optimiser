@@ -488,7 +488,7 @@ function appendHouseholdContext(panel, data) {
     const source = {fresh: "Fresh household readings", delayed: "Delayed scores", issued: "Issued forecast fallback"}[s.source];
     const age = s.age_seconds == null ? "" : ` · newest interval ended ${number(s.age_seconds / 60, 1)} minutes before issue`;
     const info = document.createElement("p");
-    info.textContent = `${source} · shadow adjustment ${s.offset_w > 0 ? "+" : ""}${number(s.offset_w, 0)} W${age}${s.eased ? " · eased after a demand drop" : ""}`;
+    info.textContent = s.source === "profile" ? `Weather and occupancy forecast · ${s.changed_slots} adjusted intervals · ${s.hourly_count} hourly weather points · Shadow shows the previous household profile${s.fallback?.length ? ' · Limited inputs' : ''}` : `${source} · shadow adjustment ${s.offset_w > 0 ? "+" : ""}${number(s.offset_w, 0)} W${age}${s.eased ? " · eased after a demand drop" : ""}`;
     panel.append(info);
   }
   const count = data.points.filter(p => p.ev_adjustment_w != null).length;
