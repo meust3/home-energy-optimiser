@@ -16,6 +16,7 @@ from energy_optimizer.charging import LOCAL, Ledger
 from energy_optimizer.charging_shadow import charging_snapshot, evening_protection
 from energy_optimizer.db.forecast_scoring import ScoringDiagnostics
 from energy_optimizer.demand_forecast import forecast_household_demand
+from energy_optimizer.ev_audit import log_review
 from energy_optimizer.forecast_alignment import (
     FULL_FIVE_MINUTE_ALIGNMENT,
     operational_forecast_window,
@@ -365,9 +366,17 @@ class ForecastCoordinator:
             now = aware_datetime(now).astimezone(UTC)
             packet = self.health.confirmed_ev_input(now)
             if packet is None:
+                log_review(
+                    "confirmation",
+                    now,
+                    None,
+                    {"action": "SKIPPED", "blockers": ["confirmation_unavailable"]},
+                )
                 return {}
+            source = json.loads(packet)
+            parent = source["decision"]["id"]
             plan = replay_headroom(
-                json.loads(packet),
+                source,
                 charger_kw=self.config.solar_headroom_charger_kw,
                 ev_only=True,
                 vehicle_target=self.config.vehicle_target,
@@ -382,8 +391,26 @@ class ForecastCoordinator:
                 and plan.get("next_export_kwh") == 0
                 and self.health.confirmed_ev_input(now) is packet
             ):
-                return self._protect_morning(plan, now)
+                plan = self._protect_morning(plan, now)
+                log_review("confirmation", now, parent, plan)
+                return plan
+            log_review(
+                "confirmation",
+                now,
+                parent,
+                {
+                    **plan,
+                    "action": "HOLD",
+                    "blockers": plan.get("blockers") or ["no_confirmed_extension"],
+                },
+            )
         except (TypeError, ValueError, KeyError, OverflowError):
+            log_review(
+                "confirmation",
+                now,
+                None,
+                {"action": "ERROR", "blockers": ["confirmation_invalid"]},
+            )
             return {}
         return {}
 
@@ -392,8 +419,15 @@ class ForecastCoordinator:
         source = self._headroom_source
         if source is None:
             return
+        parent = source["decision"]["id"]
         try:
             if not self.health.weather_collection_allowed(now):
+                log_review(
+                    "interim",
+                    now,
+                    parent,
+                    {"action": "SKIPPED", "blockers": ["collector_priority"]},
+                )
                 return
             repository = self.repository_factory()
             try:
@@ -417,14 +451,20 @@ class ForecastCoordinator:
                 vehicle_target=self.config.vehicle_target,
                 timezone_name=self.config.timezone,
             )
+            plan = self._protect_morning(plan, now)
             self.health.record_headroom_review(
-                source["decision"]["id"],
-                now,
-                self._protect_morning(plan, now),
-                confirmation_source=packet,
+                parent, now, plan, confirmation_source=packet
             )
         except Exception as exc:
             LOGGER.warning("Optional solar review unavailable (%s)", type(exc).__name__)
+            log_review(
+                "interim",
+                now,
+                parent,
+                {"action": "ERROR", "blockers": ["review_unavailable"]},
+            )
+        else:
+            log_review("interim", now, parent, plan)
 
     def _run_with_weather(self, stop_event: threading.Event) -> None:
         """Same worker, independent due times; core forecast work always goes first."""
@@ -987,18 +1027,35 @@ class ForecastCoordinator:
                     if charger_reading is not None:
                         source["charger_reading"] = charger_reading
                     self._headroom_source = source
+                    plan = self._protect_morning(
+                        result.explanation["solar_headroom"], started_at
+                    )
+                    # The parent ID did not exist when its explanation was saved.
+                    plan = {
+                        **plan,
+                        "provenance": {
+                            **plan.get("provenance", {}),
+                            "source_decision_run_id": decision_run_id,
+                        },
+                    }
                     self.health.record_headroom_review(
                         decision_run_id,
                         started_at,
-                        self._protect_morning(
-                            result.explanation["solar_headroom"], started_at
-                        ),
+                        plan,
                         confirmation_source=source,
                     )
                 except Exception as exc:
                     LOGGER.warning(
                         "Optional solar review unavailable (%s)", type(exc).__name__
                     )
+                    log_review(
+                        "parent",
+                        started_at,
+                        decision_run_id,
+                        {"action": "ERROR", "blockers": ["review_unavailable"]},
+                    )
+                else:
+                    log_review("parent", started_at, decision_run_id, plan)
             return True
         except Exception as exc:
             finished = self.clock().astimezone(UTC)

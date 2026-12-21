@@ -64,6 +64,23 @@ def packet(*, parent=False):
     )
 
 
+@pytest.mark.parametrize(
+    "status", ["insufficient_data", "provisional", "poor", "degraded"]
+)
+def test_ev_confirmation_keeps_station_proof_and_ignores_calibration_score(status):
+    value, kwargs = packet(parent=True)
+    cal = value["decision"]["input_snapshot_json"]["calibration"]
+    cal.update(status=status, independent_evidence_sufficient=False)
+    plan = replay_headroom(value, **kwargs)
+    assert plan["confirmed_ev_only"]
+    assert plan["next_ev_ac_kwh"] == pytest.approx(7 / 12)
+    assert plan["provenance"]["calibration"]["status"] == status
+    kwargs["confirmed_ev"]["ev_power_w"] = 0
+    blocked = replay_headroom(value, **kwargs)
+    assert blocked["action"] == "HOLD"
+    assert blocked["next_ev_ac_kwh"] == 0
+
+
 @pytest.mark.parametrize("parent", [True, False])
 @pytest.mark.parametrize(("hour", "weight"), [(4, 0.9), (5, 1.0)])
 def test_fresh_positive_report_reslices_only_unelapsed_time_and_preserves_source(

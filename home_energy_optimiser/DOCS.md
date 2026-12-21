@@ -201,6 +201,14 @@ Earlier reviews use a 90% central and 10% low blend for those intervals.
 The morning household allowance remains based on the low forecast.
 The live check reserves this allowance before a start or renewal.
 
+With the v8 headroom policy, forecast calibration is informational for
+EV-only reviews. The forecast identity must still match. Battery and export
+calibration requirements are unchanged. Check the App log or the rotating
+private file `/data/ev-session/decisions.jsonl` for five-minute reviews, reasons,
+next-block energy and guard outcomes. A plan can be vetoed at the station.
+The [log guide](../docs/solar_headroom.md#five-minute-decision-log) explains
+how to distinguish an offer from an acknowledged request.
+
 With the guard on at 7 kW and the discharge planning limit at 8.5 kW,
 the App also records [charging comparisons](../docs/charging_recovery.md).
 These are estimates. Battery purchases, exports, simultaneous charging

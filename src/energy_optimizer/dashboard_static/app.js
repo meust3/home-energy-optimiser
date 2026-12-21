@@ -332,10 +332,14 @@ function solarHeadroomPanel(decision, review) {
     plug_state_unverified: "Unconfirmed EV connection",
     vehicle_timestamp_unverified: "Vehicle update missing or stale",
     calibration_evidence_insufficient: "Insufficient forecast history for calibration",
+    forecast_identity_unverified: "Household forecast model could not be verified",
   };
   const reasons = [...plan.blockers, ...plan.reasons].map(reason => labels[reason] || reason.replaceAll("_", " "));
   const rows = [["Evaluated", localTime(plan.created_at_utc || decision.created_at_utc)]];
   if (plan.assumptions?.ev_only) rows.push(["Scope", "EV charging only · no battery sales"]);
+  if (plan.assumptions?.ev_only && plan.policy_version === "solar-headroom-v8") {
+    rows.push(["Forecast checks", "Calibration is informational for EV charging. Household cover and refill checks still apply."]);
+  }
   if (review) {
     rows.push(["Household forecast issued", localTime(decision.created_at_utc)]);
     if (plan.next_review_utc) rows.push(["Review due", localTime(plan.next_review_utc)]);

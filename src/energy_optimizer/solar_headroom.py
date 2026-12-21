@@ -17,7 +17,7 @@ from energy_optimizer.solar_export import (
 )
 from energy_optimizer.timestamps import aware_datetime, json_safe
 
-VERSION = "solar-headroom-v7"
+VERSION = "solar-headroom-v8"
 DEFAULT_REFILL_P50_WEIGHT = 0.9
 EPS = 1e-8
 SAMPLE = timedelta(minutes=5)
@@ -253,7 +253,8 @@ def plan_solar_headroom(
         "reasons": [],
     }
     blockers = result["blockers"]
-    if calibrated is not True:
+    # EV-only has no sale path. Keep the actual calibration in provenance.
+    if not config.ev_only and calibrated is not True:
         blockers.append("calibration_evidence_insufficient")
     if reason := _vehicle_blocker(vehicle, config):
         blockers.append(reason)

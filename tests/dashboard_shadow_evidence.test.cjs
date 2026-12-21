@@ -39,6 +39,17 @@ test('EV-only reviews explain an unplugged hold and an unknown export limit', ()
   assert.doesNotMatch(panel, /Tentative battery export/);
 });
 
+test('only v8 EV-only scenarios describe calibration as informational', () => {
+  const {context} = setup(decision());
+  const panel = (version, ev_only) => context.solarHeadroomPanel({}, {
+    policy_version: version, action: 'HOLD', assumptions: {ev_only}, windows: [],
+    blockers: [], reasons: [],
+  });
+  assert.match(panel('solar-headroom-v8', true), /Calibration is informational/);
+  assert.doesNotMatch(panel('solar-headroom-v7', true), /Calibration is informational/);
+  assert.doesNotMatch(panel('solar-headroom-v8', false), /Calibration is informational/);
+});
+
 test('an EV percentage target shows the vehicle charge and remaining AC budget', () => {
   const {context} = setup(decision());
   const panel = context.solarHeadroomPanel({}, {
