@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.21
+
+- EV-only charging can proceed regardless of the forecast calibration score or the number of qualifying days. The linked forecast identity, reserve, solar refill, station feedback, power limits, manual takeover and departure checks still apply. Mixed and battery decisions retain their calibration gates.
+- Log morning plans, five-minute reviews, confirmation checks and guard outcomes in the App log and a rotating private decision file. Distinguish immediate energy from later proposals and acknowledged requests from physical charging.
+- Allow the EV guard to finish processing completed tasks when a failed request queues a stop.
+
 ## 0.8.20
 
 - Add an opt-in connection check from the running App to the AI Control Panel. The standard image uses two authenticated GET requests over mutual TLS and shows the last result in Home Assistant Ingress.

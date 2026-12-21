@@ -579,7 +579,7 @@ def test_full_p50_credit_stops_at_buffer_and_cannot_unlock_an_unprofitable_sale(
     prior = replay_headroom(value, charger_kw=6, refill_p50_weight=0.5)
     assert prior["blockers"] == ["recharge_target_missed"]
     default = replay(value)
-    assert default["policy_version"] == "solar-headroom-v7"
+    assert default["policy_version"] == "solar-headroom-v8"
     assert default["ev_ac_kwh"] == pytest.approx(2.5)
     assert default["next_ev_ac_kwh"] == 0.5
     assert default["recharged_at_utc"] <= default["adjusted_refill_cutoff_utc"]
@@ -822,6 +822,45 @@ def target_day():
     value["observation"].update(ev_vehicle_soc_percent=76, ev_energy_required_kwh=None)
     value["reserve"]["ev_demand_kwh"] = 0
     return value
+
+
+@pytest.mark.parametrize("interim", [False, True])
+def test_ev_only_uses_linked_forecasts_before_calibration_matures(interim):
+    from energy_optimizer.solar_headroom_replay import replay_headroom
+
+    value = reviewed() if interim else recorded()
+    cal = value["decision"]["input_snapshot_json"]["calibration"]
+    cal.update(
+        status="provisional",
+        independent_evidence_sufficient=False,
+        required_horizons_present=False,
+        quality_blocks=["insufficient_complete_dates"],
+    )
+    result = replay_headroom(value, charger_kw=6, ev_only=True)
+    assert result["action"] == "CHARGE_EV", result["blockers"]
+    assert result["provenance"]["calibration"] == cal
+    assert result["next_export_kwh"] == 0
+    assert result["no_command_issued"] is True
+    mixed = replay_headroom(value, charger_kw=6)
+    assert mixed["action"] == "HOLD"
+    assert "calibration_evidence_insufficient" in mixed["blockers"]
+
+
+@pytest.mark.parametrize("fault", ["mismatch", "missing", "wrong_model"])
+def test_ev_only_still_requires_verified_forecast_identity(fault):
+    from energy_optimizer.solar_headroom_replay import replay_headroom
+
+    value = recorded()
+    saved = value["decision"]["input_snapshot_json"]
+    if fault == "missing":
+        saved.pop("calibration")
+    elif fault == "wrong_model":
+        value["forecast"]["model_version"] = "other"
+    else:
+        saved["calibration"]["identity_matches"] = False
+    result = replay_headroom(value, charger_kw=6, ev_only=True)
+    assert result["action"] == "HOLD"
+    assert "forecast_identity_unverified" in result["blockers"]
 
 
 @pytest.mark.parametrize(

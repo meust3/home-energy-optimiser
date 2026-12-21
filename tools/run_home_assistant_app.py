@@ -12,6 +12,7 @@ from energy_optimizer.ai_app import app_ai_environment
 from energy_optimizer.config import load_config
 from energy_optimizer.context_collection import open_bounded_context_repository
 from energy_optimizer.db.redaction import display_database_url
+from energy_optimizer.ev_audit import decision_log
 from energy_optimizer.forecast_operations import (
     ForecastCoordinator,
     ForecastOperationsConfig,
@@ -31,6 +32,7 @@ from energy_optimizer.shadow_decisioning import ShadowDecisionConfig
 from energy_optimizer.weather.app import build_weather_collector
 
 LOGGER = logging.getLogger(__name__)
+EV_DECISION_LOG = Path("/data/ev-session/decisions.jsonl")
 
 
 def main() -> int:
@@ -38,7 +40,8 @@ def main() -> int:
     options = None
     try:
         options = load_app_options()
-        return _run(options)
+        with decision_log(EV_DECISION_LOG):
+            return _run(options)
     except Exception as exc:
         database_password = (
             options.db_password.get_secret_value() if options is not None else None

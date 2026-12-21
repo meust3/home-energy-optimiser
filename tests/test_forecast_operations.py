@@ -55,9 +55,12 @@ def test_options_are_disabled_and_conservative_by_default():
 
 
 def test_confirmed_ev_rechecks_only_same_slot_packet_without_repository(
-    config, monkeypatch
+    config, monkeypatch, tmp_path
 ):
+    import json
+
     import energy_optimizer.forecast_operations as operations
+    from energy_optimizer.ev_audit import decision_log
     from energy_optimizer.shadow_decisioning import ShadowDecisionConfig
 
     slot = datetime(2026, 12, 11, 19, 5, tzinfo=UTC)
@@ -123,8 +126,17 @@ def test_confirmed_ev_rechecks_only_same_slot_packet_without_repository(
     health.set_headroom_consumer(delivered.append, lambda now: {})
     record()
     packet["reserve"]["id"] = 77
-    assert check(later, evidence)["action"] == "CHARGE_EV"
-    assert check(later, evidence)["next_ev_ac_kwh"] == 7 / 12
+    path = tmp_path / "decisions.jsonl"
+    with decision_log(path):
+        assert check(later, evidence)["action"] == "CHARGE_EV"
+    with decision_log(path):
+        assert check(later, evidence)["next_ev_ac_kwh"] == 7 / 12
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert len(rows) == 2
+    assert all(row["decision_id"] == 42 for row in rows)
+    assert all(row["kind"] == "confirmation" for row in rows)
+    assert all(row["next_ev_ac_kwh"] == 7 / 12 for row in rows)
+    assert "observation" not in path.read_text()
     assert packet["reserve"]["id"] == 77
     assert delivered == [{"action": "HOLD"}]
     assert not check(slot, evidence)

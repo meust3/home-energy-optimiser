@@ -1,11 +1,13 @@
 """In-memory HA service bus and simulated station. No network or device access."""
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from energy_optimizer.ev_audit import decision_log
 from energy_optimizer.ev_ha_runtime import EVConnection
 from energy_optimizer.ev_session import Feedback
 from energy_optimizer.solar_headroom import VERSION
@@ -181,6 +183,8 @@ def test_operator_wins_even_without_a_switch_change(tmp_path, verb, before_send)
 
 
 def test_final_veto_before_dispatch_then_recheck_after_confirmation(tmp_path):
+    path = tmp_path / "ev-decisions.jsonl"
+
     async def run():
         bus = Bus()
         owner = connection(tmp_path, bus)
@@ -190,6 +194,10 @@ def test_final_veto_before_dispatch_then_recheck_after_confirmation(tmp_path):
         await owner.drain()
         assert owner.guard.state.phase == "idle"
         assert bus.calls == []
+        veto = json.loads(path.read_text())
+        assert veto["action"] == "WITHHELD"
+        assert veto["blockers"] == ["site_power_limit"]
+        assert SWITCH not in json.dumps(veto)
         owner.site.blocker = None
         bus.command("turn_on", target="switch.unrelated")
         owner.review(offer())
@@ -207,7 +215,15 @@ def test_final_veto_before_dispatch_then_recheck_after_confirmation(tmp_path):
         await owner.close()
         assert bus.actions == ["turn_on", "turn_off", "create", PHONE]
 
-    asyncio.run(run())
+    with decision_log(path):
+        asyncio.run(run())
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [row["action"] for row in rows] == [
+        "WITHHELD",
+        "START_ACKNOWLEDGED",
+        "STOP_ACKNOWLEDGED",
+    ]
+    assert SWITCH not in path.read_text()
 
 
 @pytest.mark.parametrize("service", ["turn_on", "turn_off", "create", PHONE])

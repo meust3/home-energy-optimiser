@@ -5,6 +5,15 @@ labels the most recent stored morning scenario as historical otherwise.
 The battery policy still selects its own action. Only the separately
 enabled EV guard may use a fresh offer to operate the configured station.
 
+With `solar-headroom-v8`, EV-only charging can proceed while the household
+forecast accumulates calibration dates. The score and its quality flags
+remain visible in the saved evidence. Neither the number of dates nor the
+score (including poor or degraded) vetoes an EV-only plan. A missing or
+mismatched forecast identity still blocks the review. The planner still
+needs a current linked forecast, reserve, valid power limits, household
+cover and a feasible refill. Mixed EV/export comparisons and the separate
+battery policy retain their calibration requirements.
+
 The App defaults to **EV only** when the analysis is enabled. An unplugged
 car produces HOLD, even with a profitable price and known export limits.
 The planner can still check household cover and refill without a confirmed
@@ -46,7 +55,7 @@ collector, database migration or second decision record.
 | Same conditions, no departure supplied | Consider direct solar only. |
 | Fresh, unplugged and idle | HOLD in EV-only mode. In the two-route comparison, check paid morning periods, highest price first. |
 | Fresh direct AC charger power confirms charging at home, with a known request | Allow for the open interval before evaluating more charging. |
-| Unknown plug state, stale or offline vehicle, unverified charging, conflicting evidence or insufficient calibration | HOLD with a reason. |
+| Unknown plug state, stale or offline vehicle, unverified charging or conflicting evidence | HOLD with a reason. |
 | No forecast overflow, inadequate reserve or unsafe refill | HOLD. |
 
 A dated departure can shorten a configured weekday or weekend cutoff.
@@ -63,6 +72,27 @@ Only `next_ev_ac_kwh` or `next_export_kwh` applies to that interval.
 The full windows and totals are tentative. They can shrink or disappear at
 the next review. Do not sum overlapping plans or count a later-only proposal
 as a charge. Use the fresh remaining request each time.
+
+## Five-minute decision log
+
+The App writes one JSON line per completed or attempted morning review to
+`/data/ev-session/decisions.jsonl` and the App log. The current file rotates at
+1 MiB with two backups. The file is local to the App. No raw observation,
+station identifier, location or credentials are required. File errors
+produce a console warning and do not authorise or retry charging.
+
+Use `decision_id` and `slot_utc` to match a saved `parent` review to later
+`interim` reviews. `SKIPPED` with `collector_priority` means no evaluation
+ran at that wake. `ERROR` records an unavailable review. A missing row
+can indicate downtime, a missing parent, a missed wake or a logging fault.
+There is no catch-up. A `confirmation` is a separate check for an active
+session. A `guard` row can record a final start veto, an acknowledged
+start or stop request, or uncertain delivery. An acknowledgement confirms
+the request only. Verify actual charging with station feedback.
+
+For a `CHARGE_EV` plan, inspect `next_ev_ac_kwh`. Zero means a later
+opportunity only. The full plan is tentative and may overlap later reviews.
+An absent field on an early refusal means the value was not evaluated.
 
 ## Vehicle percentage target
 
@@ -113,7 +143,7 @@ smaller sunny day with a nearly full battery can also qualify.
 
 ## Which battery floor applies
 
-Version 7 reassesses the morning scenario independently at each review.
+Version 8 reassesses the morning scenario independently at each review.
 It uses today's unrounded Solcast daily estimate (`estimate_kwh`) from
 the linked observation. The forecast from the review to 4 pm is a separate
 figure. Both EV charging and unplugged sales use the same floor.
@@ -397,7 +427,7 @@ the parent battery decision only. Scenario assumptions are recorded separately.
 
 Replay requires the linked technical and emergency reserve components,
 the exact forecast and reserve creation boundary, observation
-linkage, healthy inputs, matching calibration and uninterrupted coverage.
+linkage, healthy inputs, matching forecast identity and uninterrupted coverage.
 For Amber periods with an explicit duration of 5 or 30 minutes and an aligned
 end, a start exactly one second after the implied boundary is interpreted
 as that boundary on a local copy. The count appears in provenance. Other

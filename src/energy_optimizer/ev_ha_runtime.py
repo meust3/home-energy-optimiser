@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Event, Thread
 from typing import TYPE_CHECKING
 
+from energy_optimizer.ev_audit import log_review
 from energy_optimizer.ev_ha_site import SiteEvidence
 from energy_optimizer.ev_ha_socket import CoreSocket
 from energy_optimizer.ev_session import LOCAL, SessionEvent, open_session
@@ -322,15 +323,30 @@ class EVConnection:
         state = self.guard.state
         if state.session_id != event.session_id or not state.session_id:
             return
+        provenance = self.plan.get("provenance")
+        parent = (
+            provenance.get("source_decision_run_id")
+            if isinstance(provenance, dict)
+            else None
+        )
         if event.action == "START":
             if state.phase != "starting" or not self.ready:
                 return
             now = self.clock()
-            if not timedelta(0) <= now - event.at <= timedelta(seconds=5) or (
+            veto = (
                 self.site.start_blocker(now, self.plan)
-            ):
+                if timedelta(0) <= now - event.at <= timedelta(seconds=5)
+                else "start_expired"
+            )
+            if veto:
                 self.guard.cancel_unsent_start()
-                _LOG.info("EV start withheld by the final site check")
+                await asyncio.to_thread(
+                    log_review,
+                    "guard",
+                    now,
+                    parent,
+                    {"action": "WITHHELD", "blockers": [veto]},
+                )
                 return
             service = "turn_on"
         elif event.action == "STOP" and state.phase in {"stopping", "check"}:
@@ -350,12 +366,23 @@ class EVConnection:
                 raise RuntimeError("EV ownership not confirmed")
         except (RuntimeError, AttributeError, TypeError):
             _LOG.error("EV switch request unconfirmed")
+            outcome = "UNCONFIRMED"
             if self.guard.state.session_id == event.session_id:
                 self.guard.communication_lost()
             else:
                 await self._alert("uncertain handover", event.session_id)
+        else:
+            outcome = "ACKNOWLEDGED"
         finally:
             self.pending.pop(service, None)
+        # Log only after handling ownership and releasing the pending request.
+        await asyncio.to_thread(
+            log_review,
+            "guard",
+            self.clock(),
+            parent,
+            {"action": f"{event.action}_{outcome}"},
+        )
 
     async def _alert(self, reason: str, session_id: str = "") -> None:
         message = (
@@ -384,7 +411,11 @@ class EVConnection:
 
     async def drain(self) -> None:
         while self.tasks:
-            await asyncio.gather(*tuple(self.tasks))
+            batch = tuple(self.tasks)
+            await asyncio.gather(*batch)
+            # Already completed tasks may return before their discard callbacks
+            # run. Remove only the completed batch, preserving any new stop tasks.
+            self.tasks.difference_update(batch)
 
     async def close(self) -> None:
         self.ready = False

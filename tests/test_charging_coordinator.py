@@ -1,5 +1,6 @@
 """Synthetic collector data and isolated SQLite, no Home Assistant calls."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
@@ -8,6 +9,7 @@ import pytest
 from energy_optimizer.charging import Ledger
 from energy_optimizer.charging_shadow import evening_protection
 from energy_optimizer.collector import build_observation
+from energy_optimizer.ev_audit import decision_log
 from energy_optimizer.forecast_operations import (
     ForecastCoordinator,
     ForecastOperationsConfig,
@@ -18,6 +20,57 @@ from energy_optimizer.shadow_decisioning import ShadowDecisionConfig
 
 STAMP = datetime(2026, 8, 1, 2, 0, tzinfo=UTC)
 NOW = STAMP + timedelta(seconds=20)
+
+
+def test_morning_log_covers_parent_interims_and_collector_skip(
+    config, healthy_states, tmp_path, monkeypatch
+):
+    start = STAMP - timedelta(hours=7)  # 05:00 Brisbane
+    url = f"sqlite+pysqlite:///{(tmp_path / 'morning.db').as_posix()}"
+    repo = open_repository(url)
+    repo.create_schema_for_tests()
+    repo.save_observation(build_observation(healthy_states, config, observed_at=start))
+    repo.close()
+    health = AppHealth(900)
+    monkeypatch.setattr(
+        health, "weather_collection_allowed", lambda at: at.minute != 10
+    )
+
+    class Clock:
+        now = start - timedelta(seconds=1)
+
+        def is_set(self):
+            return self.now >= start + timedelta(minutes=26)
+
+        def wait(self, seconds):
+            assert seconds > 0
+            self.now += timedelta(seconds=seconds)
+            return self.is_set()
+
+    clock = Clock()
+    coordinator = ForecastCoordinator(
+        repository_factory=lambda: open_repository(url),
+        collector_config=config,
+        operations_config=ForecastOperationsConfig(
+            enabled=True, solar_headroom_enabled=True, solar_headroom_charger_kw=7
+        ),
+        shadow_config=ShadowDecisionConfig(enabled=True),
+        health=health,
+        clock=lambda: clock.now,
+    )
+    path = tmp_path / "decisions.jsonl"
+    with decision_log(path):
+        coordinator.run(clock)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [r["kind"] for r in rows] == ["parent"] + ["interim"] * 5
+    assert [r["slot_utc"] for r in rows] == [
+        (start + timedelta(minutes=i)).isoformat() for i in range(0, 30, 5)
+    ]
+    assert len({r["decision_id"] for r in rows}) == 1
+    assert rows[2]["action"] == "SKIPPED"
+    assert rows[2]["blockers"] == ["collector_priority"]
+    assert all(r["blockers"] for r in rows)
+    assert all(r["action"] == "HOLD" for r in rows if r != rows[2])
 
 
 @pytest.mark.parametrize("enabled", [False, True])

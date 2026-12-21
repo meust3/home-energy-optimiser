@@ -114,6 +114,18 @@ def prepare_solar_inputs(
         "training_policy": metadata.get("training_policy"),
     }
     calibrated = gate.permits_non_hold and actual_identity == gate.identity
+    # The EV-only planner does not require scored history, but it still
+    # needs proof the forecast belongs to this decision's configured model.
+    if (
+        headroom
+        and ev_only
+        and (
+            not gate.identity_matches
+            or actual_identity != gate.identity
+            or not all(actual_identity.values())
+        )
+    ):
+        blockers.append("forecast_identity_unverified")
     assumptions = {
         item["name"]: item.get("value")
         for item in _mapping(decision.get("assumption_snapshot_json")).get("items", [])

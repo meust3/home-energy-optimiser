@@ -756,6 +756,8 @@ def test_guard_package_defaults_to_off_with_private_checkpoint_directory():
         assert f"  {field}:" in labels.splitlines()
     bootstrap = (package / "run.sh").read_text(encoding="utf-8")
     assert "install -d -o app -g app -m 0700 /data/ev-session" in bootstrap
+    audit_path = _load_app_tool().EV_DECISION_LOG
+    assert audit_path == Path("/data/ev-session/decisions.jsonl")
 
 
 def test_morning_advisory_defaults_to_ev_only_until_sales_are_verified():
@@ -1012,7 +1014,7 @@ def test_app_patch_versions_are_consistent():
     manifest = Path("home_energy_optimiser/config.yaml").read_text(encoding="utf-8")
     dockerfile = Path("home_energy_optimiser/Dockerfile").read_text(encoding="utf-8")
     project = Path("pyproject.toml").read_text(encoding="utf-8")
-    assert APP_VERSION == __version__ == "0.8.20"
+    assert APP_VERSION == __version__ == "0.8.21"
     assert f'version: "{APP_VERSION}"' in manifest
     assert f"ARG BUILD_VERSION={APP_VERSION}" in dockerfile
     assert f"ARG APP_SOURCE_REF=v{APP_VERSION}" in dockerfile
