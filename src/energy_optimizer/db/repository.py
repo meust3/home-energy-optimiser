@@ -1,5 +1,7 @@
 """Transactional repository shared by SQLite and PostgreSQL."""
 
+import logging
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -759,6 +761,7 @@ class DatabaseRepository:
             raise ValueError("score limit must be 1-2500")
         cutoff = now.astimezone(UTC) - timedelta(minutes=delay_minutes)
         diagnostics = diagnostics or ScoringDiagnostics()
+        targets: Counter[tuple[datetime, str]] = Counter()
         with scoring_trace(diagnostics), self.transaction() as session:
             diagnostics.enter("snapshot")
             if self.backend == "postgresql":
@@ -827,9 +830,26 @@ class DatabaseRepository:
                 )
                 session.flush()
                 diagnostics.processed += 1
+                if (
+                    _source == "scheduled_forecast_operations"
+                    and forecast_alignment_version(_run_metadata)
+                    == FULL_FIVE_MINUTE_ALIGNMENT
+                ):
+                    source = evidence.score_source or (
+                        "ordinary" if signed is not None else "excluded"
+                    )
+                    targets[point.period_start_utc, source] += 1
             if runtime_guard is not None:
                 runtime_guard()
             diagnostics.enter("commit")
+        # Only confirmed commits. Overlapping forecasts share a target slot.
+        for (slot, source), count in targets.items():
+            logging.getLogger(__name__).info(
+                "Household scores committed target=%s source=%s points=%d",
+                slot.astimezone(UTC).isoformat(),
+                source,
+                count,
+            )
         return len(points)
 
     def save_reserve_run(

@@ -142,7 +142,8 @@ def score(repository, now):
         )
 
 
-def test_station_score_only_for_scheduled_full_slots(sample, now):
+def test_station_score_only_for_scheduled_full_slots(sample, now, caplog):
+    caplog.set_level("INFO", logger="energy_optimizer.db.repository")
     repository, observation, _, _, capture = sample
     start = observation.slot_utc
     run = issue(repository, start)
@@ -167,6 +168,13 @@ def test_station_score_only_for_scheduled_full_slots(sample, now):
     issue(repository, start, source="offline")
     issue(repository, start, alignment="legacy_execution_time")
     good, other, legacy = score(repository, now)
+    assert (
+        caplog.messages.count(
+            f"Household scores committed target={start.isoformat()} "
+            f"source={SOURCE} points=1"
+        )
+        == 1
+    )
     assert (
         good.health_eligible and good.actual_value == 1800 and good.signed_error == 800
     )
@@ -203,6 +211,34 @@ def test_conflicting_snapshot(sample, field, bad):
     _, _, _, reports, capture = sample
     reports[field]["state"] = bad
     assert not capture()
+
+
+def test_commit_receipt_counts_distinct_targets_only_after_commit(
+    sample, now, caplog, monkeypatch
+):
+    from contextlib import contextmanager
+
+    repo, obs, _, _, capture = sample
+    assert capture()
+    for _ in range(2):
+        issue(repo, obs.slot_utc)
+    original = repo.transaction
+
+    @contextmanager
+    def rollback():
+        with original() as session:
+            yield session
+            raise RuntimeError("test rollback")
+
+    caplog.set_level("INFO", logger="energy_optimizer.db.repository")
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "transaction", rollback)
+        with pytest.raises(RuntimeError, match="test rollback"):
+            score(repo, now)
+    assert "Household scores committed" not in caplog.text
+    assert len(score(repo, now)) == 2
+    assert caplog.text.count("Household scores committed") == 1
+    assert f"source={SOURCE} points=2" in caplog.text
 
 
 def test_report_must_not_predate_get_update(sample, now):

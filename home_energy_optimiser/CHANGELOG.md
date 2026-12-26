@@ -4,6 +4,7 @@
 
 - Continue scoring scheduled five-minute household demand forecasts during stale or missing vehicle telemetry when fresh, consistent station reports confirm the charger is disconnected, available, switched off and drawing zero power.
 - Preserve the original observation and training exclusions. EV charging checks, limits and existing scores stay unchanged. Missing or conflicting station evidence keeps the reading excluded.
+- Log the target time, eligibility source and number of scheduled scores after each successful commit, without recording household readings.
 
 ## 0.8.21
 
