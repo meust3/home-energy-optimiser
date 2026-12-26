@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.22
+
+- Continue scoring scheduled five-minute household demand forecasts during stale or missing vehicle telemetry when fresh, consistent station reports confirm the charger is disconnected, available, switched off and drawing zero power.
+- Preserve the original observation and training exclusions. EV charging checks, limits and existing scores stay unchanged. Missing or conflicting station evidence keeps the reading excluded.
+- Log the target time, eligibility source and number of scheduled scores after each successful commit, without recording household readings.
+
 ## 0.8.21
 
 - EV-only charging can proceed regardless of the forecast calibration score or the number of qualifying days. The linked forecast identity, reserve, solar refill, station feedback, power limits, manual takeover and departure checks still apply. Mixed and battery decisions retain their calibration gates.

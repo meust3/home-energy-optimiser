@@ -1,8 +1,10 @@
 """Transactional repository shared by SQLite and PostgreSQL."""
 
+import logging
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from types import SimpleNamespace
@@ -50,6 +52,7 @@ from energy_optimizer.forecast_actuals import (
 )
 from energy_optimizer.forecast_alignment import (
     FULL_FIVE_MINUTE_ALIGNMENT,
+    is_full_five_minute_interval,
 )
 from energy_optimizer.forecast_alignment import (
     alignment_version as forecast_alignment_version,
@@ -758,6 +761,7 @@ class DatabaseRepository:
             raise ValueError("score limit must be 1-2500")
         cutoff = now.astimezone(UTC) - timedelta(minutes=delay_minutes)
         diagnostics = diagnostics or ScoringDiagnostics()
+        targets: Counter[tuple[datetime, str]] = Counter()
         with scoring_trace(diagnostics), self.transaction() as session:
             diagnostics.enter("snapshot")
             if self.backend == "postgresql":
@@ -778,7 +782,9 @@ class DatabaseRepository:
             points = (
                 list(
                     session.execute(
-                        select(ForecastPoint, ForecastRun.metadata_json)
+                        select(
+                            ForecastPoint, ForecastRun.metadata_json, ForecastRun.source
+                        )
                         .join(
                             ForecastRun, ForecastRun.id == ForecastPoint.forecast_run_id
                         )
@@ -791,7 +797,7 @@ class DatabaseRepository:
             )
             diagnostics.enter("actual_lookup")
             evidence_by_id = _batch_actual_evidence(session, points, runtime_guard)
-            for point, _run_metadata in points:
+            for point, _run_metadata, _source in points:
                 if runtime_guard is not None:
                     runtime_guard()
                 evidence = evidence_by_id[point.id]
@@ -813,15 +819,37 @@ class DatabaseRepository:
                         health_eligible=evidence.health_eligible,
                         missing_reason=evidence.missing_reason,
                         metadata_json={
-                            "eligible_sample_count": evidence.eligible_sample_count
+                            "eligible_sample_count": evidence.eligible_sample_count,
+                            **(
+                                {"actual_source": evidence.score_source}
+                                if evidence.score_source
+                                else {}
+                            ),
                         },
                     )
                 )
                 session.flush()
                 diagnostics.processed += 1
+                if (
+                    _source == "scheduled_forecast_operations"
+                    and forecast_alignment_version(_run_metadata)
+                    == FULL_FIVE_MINUTE_ALIGNMENT
+                ):
+                    source = evidence.score_source or (
+                        "ordinary" if signed is not None else "excluded"
+                    )
+                    targets[point.period_start_utc, source] += 1
             if runtime_guard is not None:
                 runtime_guard()
             diagnostics.enter("commit")
+        # Only confirmed commits. Overlapping forecasts share a target slot.
+        for (slot, source), count in targets.items():
+            logging.getLogger(__name__).info(
+                "Household scores committed target=%s source=%s points=%d",
+                slot.astimezone(UTC).isoformat(),
+                source,
+                count,
+            )
         return len(points)
 
     def save_reserve_run(
@@ -1365,7 +1393,15 @@ class DatabaseRepository:
             if mode == "live":
                 # Read observations without changing forecasts or official scores.
                 pending = [
-                    (SimpleNamespace(id=i, **value), run["metadata_json"])
+                    (
+                        SimpleNamespace(id=i, **value),
+                        run["metadata_json"],
+                        (
+                            run["source"]
+                            if forecast_type == "baseline_household_load"
+                            else None
+                        ),
+                    )
                     for i, value in enumerate(values)
                     if value["score_id"] is None and value["period_end_utc"] <= now
                 ]
@@ -1629,6 +1665,29 @@ class DatabaseRepository:
                     else None
                 )
                 points.append(item)
+            if (
+                run["forecast_type"] == "baseline_household_load"
+                and run["source"] == "scheduled_forecast_operations"
+                and forecast_alignment_version(run["metadata_json"])
+                == FULL_FIVE_MINUTE_ALIGNMENT
+            ):
+                excluded = [
+                    (SimpleNamespace(id=i, **item), run["metadata_json"], run["source"])
+                    for i, item in enumerate(points)
+                    if item["actual_missing_reason"] == "actual_unhealthy_or_ineligible"
+                    and is_full_five_minute_interval(
+                        item["period_start_utc"], item["period_end_utc"]
+                    )
+                ]
+                for i, evidence in _batch_actual_evidence(session, excluded).items():
+                    if evidence.score_source and evidence.actual_value is not None:
+                        points[i].update(
+                            actual_value=evidence.actual_value,
+                            actual_missing_reason=None,
+                            error_value=evidence.actual_value
+                            - points[i]["expected_value"],
+                            actual_source=evidence.score_source,
+                        )
             from energy_optimizer.ev_chart import attach_chart_evidence
 
             actions = attach_chart_evidence(session, run, points)
@@ -2326,26 +2385,35 @@ def _eligibility_counts(
 
 def _batch_actual_evidence(
     session: Session,
-    points: list[tuple[Any, Any]],
+    points: list[tuple[Any, Any, str | None]],
     runtime_guard: Callable[[], None] | None = None,
 ) -> dict[int, ActualEvidence]:
     """Bound observation reads and reuse them across overlapping forecast points."""
-    groups: dict[date, list[tuple[Any, Any]]] = {}
-    for point, metadata in points:
+    from energy_optimizer.disconnected_scoring import SOURCE, confirmed_slots
+
+    groups: dict[date, list[tuple[Any, Any, str | None]]] = {}
+    for point, metadata, source in points:
         key = point.period_start_utc.astimezone(UTC).date()
-        groups.setdefault(key, []).append((point, metadata))
+        groups.setdefault(key, []).append((point, metadata, source))
     result: dict[int, ActualEvidence] = {}
     for group in groups.values():
         if runtime_guard is not None:
             runtime_guard()
-        start = min(p.period_start_utc for p, _ in group)
-        end = max(p.period_end_utc for p, _ in group)
+        start = min(p.period_start_utc for p, _, _ in group)
+        end = max(p.period_end_utc for p, _, _ in group)
         if end - start > timedelta(days=2):
             raise ValueError("Forecast scoring observation window exceeds two days")
         rows = list(
             session.execute(
                 select(
                     Observation.slot_utc,
+                    Observation.collected_at_utc,
+                    Observation.ev_source,
+                    Observation.ev_telemetry_fresh,
+                    Observation.ev_charging_active,
+                    Observation.ev_plugged_in,
+                    Observation.ev_power_w,
+                    Observation.ev_session_id,
                     Observation.baseline_house_consumption_w,
                     Observation.house_consumption_w,
                     Observation.telemetry_is_healthy,
@@ -2360,7 +2428,8 @@ def _batch_actual_evidence(
         if len(rows) > 576:
             raise ValueError("Forecast scoring observation batch exceeds 576 slots")
         slots = [r["slot_utc"] for r in rows]
-        for point, metadata in group:
+        verified = confirmed_slots(session, rows)
+        for point, metadata, source in group:
             result[point.id] = evaluate_actual_rows(
                 interval_rows(
                     rows,
@@ -2373,6 +2442,23 @@ def _batch_actual_evidence(
                     ),
                 )
             )
+            if (
+                point.period_start_utc in verified
+                and source == "scheduled_forecast_operations"
+                and point.unit == "W"
+                and forecast_alignment_version(metadata) == FULL_FIVE_MINUTE_ALIGNMENT
+                and is_full_five_minute_interval(
+                    point.period_start_utc, point.period_end_utc
+                )
+            ):
+                result[point.id] = replace(
+                    result[point.id],
+                    health_eligible=True,
+                    missing_reason=None,
+                    eligible_sample_count=1,
+                    exclusion_reason=None,
+                    score_source=SOURCE,
+                )
     return result
 
 

@@ -21,6 +21,7 @@ class ActualEvidence:
     missing_reason: str | None
     eligible_sample_count: int
     exclusion_reason: str | None = None
+    score_source: str | None = None
 
 
 def evaluate_actual_rows(rows: Sequence[Mapping[str, Any]]) -> ActualEvidence:
