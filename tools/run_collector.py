@@ -16,6 +16,8 @@ from energy_optimizer.db.engine import (
     DatabaseConnectionError,
     DatabaseTransactionError,
 )
+from energy_optimizer.db.repository import DuplicateResult
+from energy_optimizer.disconnected_scoring import Snapshot, capture_disconnection
 from energy_optimizer.forecast_context import parse_mapping
 from energy_optimizer.home_assistant import HomeAssistantClient, HomeAssistantError
 from energy_optimizer.logging_config import configure_logging
@@ -96,6 +98,7 @@ def main(
     on_success: Callable[[object], None] | None = None,
     on_failure: Callable[[str], None] | None = None,
     on_context: Callable[[dict], None] | None = None,
+    score_snapshot: Snapshot | None = None,
     on_headroom_power: (
         Callable[[datetime, HomeAssistantState | None], None] | None
     ) = None,
@@ -184,6 +187,14 @@ def main(
         if config.ev_chart_charger_prefix:
             from energy_optimizer.ev_chart import capture_station_history
 
+            if score_snapshot is not None and result == DuplicateResult.INSERTED:
+                capture_disconnection(
+                    observation,
+                    states,
+                    config,
+                    score_snapshot,
+                    lambda: open_bounded_context_repository(context_database_url),
+                )
             with HomeAssistantClient(
                 config.ha_url,
                 config.ha_token,

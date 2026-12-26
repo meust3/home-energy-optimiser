@@ -12,6 +12,7 @@ from energy_optimizer.ai_app import app_ai_environment
 from energy_optimizer.config import load_config
 from energy_optimizer.context_collection import open_bounded_context_repository
 from energy_optimizer.db.redaction import display_database_url
+from energy_optimizer.disconnected_scoring import station_reports
 from energy_optimizer.ev_audit import decision_log
 from energy_optimizer.forecast_operations import (
     ForecastCoordinator,
@@ -216,6 +217,9 @@ def _run(options) -> int:
         forecast_started = True
         return run_collector.main(
             stop_event=stop_event,
+            score_snapshot=lambda prefix: station_reports(
+                prefix, environment["HA_TOKEN"]
+            ),
             on_success=health.record_success,
             on_failure=health.record_failure,
             on_context=health.record_context,
